@@ -66,7 +66,7 @@ public:
     Q_INVOKABLE bool isModeSupported(int mode) const;
     // Returns a warning text if switching to `mode` needs confirmation, otherwise ""
     Q_INVOKABLE QString confirmationText(int mode) const;
-    // Asks logind to reboot (polkit may ask for a password)
+    // Asks the desktop session to restart (its usual dialog), falls back to logind
     Q_INVOKABLE void rebootNow();
     Q_INVOKABLE void refresh();
 
@@ -102,6 +102,7 @@ private:
     void applyOptimized();
     void setOptimized(bool optimized);
     void emitModeIfChanged();
+    void rebootViaLogind();
     QString actionText(int gfxMode, int action) const;
     static int gfxToUi(int gfxMode);
     static int uiToGfx(int uiMode);

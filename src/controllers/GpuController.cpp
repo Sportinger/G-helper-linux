@@ -3,6 +3,7 @@
 #include "AsusdClient.h"
 #include "PowerSupply.h"
 #include <QDBusConnection>
+#include <QDBusConnectionInterface>
 #include <QDBusMessage>
 #include <QDBusPendingCallWatcher>
 #include <QDBusPendingReply>
@@ -278,6 +279,40 @@ void GpuController::setOnBattery(bool onBattery)
 }
 
 void GpuController::rebootNow()
+{
+    // The desktop session holds a block inhibitor on shutdown (GNOME: "user
+    // session inhibited"), so logind refuses a direct Reboot. The session manager
+    // ends the session properly (shows its restart dialog, lets apps save) and
+    // then reboots itself.
+    struct SessionManager { QString service, path, interface, method; QVariantList args; };
+    const SessionManager managers[] = {
+        {"org.gnome.SessionManager", "/org/gnome/SessionManager", "org.gnome.SessionManager", "Reboot", {}},
+        {"org.kde.LogoutPrompt", "/LogoutPrompt", "org.kde.LogoutPrompt", "promptReboot", {}},
+        {"org.xfce.SessionManager", "/org/xfce/SessionManager", "org.xfce.Session.Manager", "Restart", {true}},
+    };
+
+    QDBusConnection session = QDBusConnection::sessionBus();
+    QDBusConnectionInterface *bus = session.isConnected() ? session.interface() : nullptr;
+    for (const SessionManager &m : managers) {
+        if (!bus || !bus->isServiceRegistered(m.service))
+            continue;
+        QDBusMessage msg = QDBusMessage::createMethodCall(m.service, m.path, m.interface, m.method);
+        msg.setArguments(m.args);
+        auto *watcher = new QDBusPendingCallWatcher(session.asyncCall(msg), this);
+        connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, service = m.service](QDBusPendingCallWatcher *w) {
+            w->deleteLater();
+            QDBusPendingReply<> reply = *w;
+            if (reply.isError()) {
+                qWarning() << "GpuController:" << service << "reboot failed:" << reply.error().message();
+                rebootViaLogind();
+            }
+        });
+        return;
+    }
+    rebootViaLogind();
+}
+
+void GpuController::rebootViaLogind()
 {
     QDBusMessage msg = QDBusMessage::createMethodCall(
         "org.freedesktop.login1", "/org/freedesktop/login1", "org.freedesktop.login1.Manager", "Reboot");
