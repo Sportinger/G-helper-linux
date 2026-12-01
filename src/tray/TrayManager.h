@@ -8,6 +8,7 @@
 
 class PerformanceController;
 class GpuController;
+class XEmbedTrayIcon;
 
 class TrayManager : public QObject
 {
@@ -25,10 +26,13 @@ public:
 
     Q_INVOKABLE void showMessage(const QString &title, const QString &message,
                                  int icon = 0, int msecs = 5000);
+    Q_INVOKABLE void requestShowWindow() { emit showWindowRequested(); }
 
 signals:
     void visibleChanged(bool visible);
     void showWindowRequested();
+    // Single left click on the tray icon: QML shows or hides the window
+    void trayClicked();
     void quitRequested();
     // GPU switches go through the UI so it can ask for confirmation first
     void gpuModeRequested(int mode);
@@ -57,6 +61,7 @@ private:
     void updateTooltip();
 
     QSystemTrayIcon *m_trayIcon;
+    XEmbedTrayIcon *m_xembedIcon = nullptr;   // preferred when a legacy tray exists
     QMenu *m_menu;
 
     // Performance submenu

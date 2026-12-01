@@ -20,7 +20,8 @@ class SystemMonitor : public QObject
     Q_PROPERTY(double dgpuUsage READ dgpuUsage NOTIFY dgpuUsageChanged)
     Q_PROPERTY(int dgpuTemp READ dgpuTemp NOTIFY dgpuTempChanged)
     Q_PROPERTY(QString dgpuState READ dgpuState NOTIFY dgpuStateChanged)
-    // Processes that have the NVIDIA dGPU open: [{pid, name, desktop}]
+    // Processes with a graphics/compute context on the dGPU (from nvidia-smi):
+    // [{pid, name, desktop, cuda, memory}]
     Q_PROPERTY(QVariantList dgpuUsers READ dgpuUsers NOTIFY dgpuUsersChanged)
     // Comma separated names of the apps keeping the dGPU busy (desktop shell excluded)
     Q_PROPERTY(QString dgpuUserNames READ dgpuUserNames NOTIFY dgpuUsersChanged)
@@ -100,7 +101,7 @@ private:
     void readGpuUsage();
     void readDgpuInfo();
     void resetDgpuStats();
-    void scanDgpuUsers();
+    void parseNvidiaSmi(const QByteArray &xml);
     void setDgpuUsers(const QVariantList &users);
     void readMemoryInfo();
     void readApuPower();
@@ -111,11 +112,9 @@ private:
     QTimer *m_updateTimer;
     QProcess *m_nvidiaSmi = nullptr;
     QString m_dgpuPciPath;
-    QStringList m_dgpuDevNodes;      // /dev/dri/cardN, /dev/dri/renderDN of the dGPU
     QString m_dgpuState;
     QVariantList m_dgpuUsers;
     QString m_dgpuUserNames;
-    int m_dgpuScanTick = 0;
     bool m_nvidiaSmiMissing = false;
     qint64 m_nvidiaSmiBackoffUntil = 0;
     int m_dgpuTick = 0;

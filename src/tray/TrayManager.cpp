@@ -1,6 +1,10 @@
 #include "TrayManager.h"
 #include "PerformanceController.h"
 #include "GpuController.h"
+#include "XEmbedTrayIcon.h"
+#include <QDBusConnection>
+#include <QDBusMessage>
+#include <QDBusPendingCall>
 #include <QGuiApplication>
 #include <QIcon>
 
@@ -31,11 +35,14 @@ TrayManager::TrayManager(PerformanceController *perfController,
 
 TrayManager::~TrayManager()
 {
+    delete m_xembedIcon;
     delete m_menu;
 }
 
 bool TrayManager::isVisible() const
 {
+    if (m_xembedIcon)
+        return m_xembedIcon->isVisible();
     // Without a system tray (e.g. GNOME without AppIndicator extension) the
     // icon is never shown, so the window must not hide into it.
     return m_trayIcon->isVisible() && QSystemTrayIcon::isSystemTrayAvailable();
@@ -43,22 +50,59 @@ bool TrayManager::isVisible() const
 
 void TrayManager::setVisible(bool visible)
 {
-    if (m_trayIcon->isVisible() != visible) {
+    if (isVisible() == visible)
+        return;
+
+    if (m_xembedIcon) {
+        m_xembedIcon->setVisible(visible);
+        if (visible)
+            m_xembedIcon->dock();   // the tray drops unmapped icons
+    } else {
         m_trayIcon->setVisible(visible);
-        emit visibleChanged(visible);
     }
+    emit visibleChanged(visible);
 }
 
 void TrayManager::showMessage(const QString &title, const QString &message, int icon, int msecs)
 {
-    QSystemTrayIcon::MessageIcon msgIcon = static_cast<QSystemTrayIcon::MessageIcon>(icon);
-    m_trayIcon->showMessage(title, message, msgIcon, msecs);
+    if (!m_xembedIcon) {
+        QSystemTrayIcon::MessageIcon msgIcon = static_cast<QSystemTrayIcon::MessageIcon>(icon);
+        m_trayIcon->showMessage(title, message, msgIcon, msecs);
+        return;
+    }
+
+    // Legacy tray icons can't show balloons: use desktop notifications
+    QDBusMessage msg = QDBusMessage::createMethodCall(
+        "org.freedesktop.Notifications", "/org/freedesktop/Notifications",
+        "org.freedesktop.Notifications", "Notify");
+    msg << QStringLiteral("G-Helper") << quint32(0) << QStringLiteral("g-helper-linux")
+        << title << message << QStringList() << QVariantMap() << qint32(msecs);
+    QDBusConnection::sessionBus().asyncCall(msg);
 }
 
 void TrayManager::createTrayIcon()
 {
+    const QIcon icon(":/icons/g-helper.svg");
+
+    // GNOME's AppIndicator extension only activates StatusNotifier icons on
+    // a double click; a legacy (XEmbed) icon gets the clicks directly.
+    if (XEmbedTrayIcon::isAvailable()) {
+        m_xembedIcon = new XEmbedTrayIcon();
+        m_xembedIcon->setIcon(icon);
+        connect(m_xembedIcon, &XEmbedTrayIcon::leftClicked, this, &TrayManager::trayClicked);
+        connect(m_xembedIcon, &XEmbedTrayIcon::middleClicked, this, &TrayManager::showWindowRequested);
+        connect(m_xembedIcon, &XEmbedTrayIcon::contextMenuRequested, this, [this](const QPoint &pos) {
+            m_menu->popup(pos);
+        });
+        m_xembedIcon->show();
+        if (m_xembedIcon->dock())
+            return;
+        delete m_xembedIcon;
+        m_xembedIcon = nullptr;
+    }
+
     m_trayIcon->setContextMenu(m_menu);
-    m_trayIcon->setIcon(QIcon(":/icons/g-helper.svg"));
+    m_trayIcon->setIcon(icon);
 
     connect(m_trayIcon, &QSystemTrayIcon::activated,
             this, &TrayManager::onActivated);
@@ -122,6 +166,8 @@ void TrayManager::updateIcon()
 {
     // Could change icon based on current profile
     m_trayIcon->setIcon(QIcon(":/icons/g-helper.svg"));
+    if (m_xembedIcon)
+        m_xembedIcon->setIcon(QIcon(":/icons/g-helper.svg"));
 }
 
 void TrayManager::updateTooltip()
@@ -130,6 +176,8 @@ void TrayManager::updateTooltip()
         .arg(m_perfController->currentProfileName())
         .arg(m_gpuController->currentModeName());
     m_trayIcon->setToolTip(tooltip);
+    if (m_xembedIcon)
+        m_xembedIcon->setToolTip(tooltip);
 }
 
 void TrayManager::onActivated(QSystemTrayIcon::ActivationReason reason)

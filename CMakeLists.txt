@@ -35,7 +35,9 @@ set(SOURCES
     src/controllers/AuraController.cpp
     src/controllers/SystemMonitor.cpp
     src/controllers/SlashController.cpp
+    src/controllers/GpuAppManager.cpp
     src/tray/TrayManager.cpp
+    src/tray/XEmbedTrayIcon.cpp
 )
 
 set(HEADERS
@@ -53,7 +55,9 @@ set(HEADERS
     src/controllers/AuraController.h
     src/controllers/SystemMonitor.h
     src/controllers/SlashController.h
+    src/controllers/GpuAppManager.h
     src/tray/TrayManager.h
+    src/tray/XEmbedTrayIcon.h
 )
 
 # Resources
@@ -84,8 +88,13 @@ qt_add_qml_module(${PROJECT_NAME}
         ${HEADERS}
 )
 
+# xcb for the legacy (XEmbed) tray icon
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(XCB REQUIRED IMPORTED_TARGET xcb)
+
 # Link libraries
 target_link_libraries(${PROJECT_NAME} PRIVATE
+    PkgConfig::XCB
     Qt6::Core
     Qt6::Gui
     Qt6::Qml

@@ -97,6 +97,13 @@ ApplicationWindow {
     Connections {
         target: TrayManager
         function onShowWindowRequested() { showWindow() }
+        // Single click on the tray icon toggles the window like on Windows
+        function onTrayClicked() {
+            if (window.visible && window.active)
+                window.hide()
+            else
+                TrayManager.requestShowWindow()
+        }
         function onQuitRequested() { Qt.quit() }
         function onGpuModeRequested(mode) { requestGpuMode(mode) }
     }
@@ -119,7 +126,8 @@ ApplicationWindow {
 
     Connections {
         target: Notifications
-        function onError(message) { errorToast.show(message) }
+        function onError(message) { errorToast.show(message, Theme.error) }
+        function onInfo(message) { errorToast.show(message, Theme.accentDark) }
     }
 
     // ------------------------------------------------------------------
@@ -524,6 +532,8 @@ ApplicationWindow {
                             id: dgpuUsersMouse
                             anchors.fill: parent
                             hoverEnabled: true
+                            cursorShape: SystemMonitor.dgpuUsers.length > 0 ? Qt.PointingHandCursor : Qt.ArrowCursor
+                            onClicked: dgpuAppsDialog.open()
                         }
                         ToolTip.visible: dgpuUsersMouse.containsMouse && SystemMonitor.dgpuUsers.length > 0
                         ToolTip.delay: 300
@@ -538,6 +548,16 @@ ApplicationWindow {
                             lines.push(qsTr("Close these apps to let the dGPU sleep in Standard mode."))
                             return lines.join("\n")
                         }
+                    }
+
+                    FlatButton {
+                        // List of apps on the dGPU, with "force iGPU" actions
+                        visible: !GpuController.rebootRequired
+                                 && (GpuAppManager.apps.length > 0 || GpuAppManager.rules.length > 0)
+                        Layout.preferredHeight: 24
+                        Layout.preferredWidth: 74
+                        text: qsTr("Apps") + (GpuAppManager.apps.length > 0 ? " (" + GpuAppManager.apps.length + ")" : "")
+                        onClicked: dgpuAppsDialog.open()
                     }
 
                     FlatButton {
@@ -1042,6 +1062,252 @@ ApplicationWindow {
         }
     }
 
+    // Apps using the dGPU, with per-app "force iGPU" actions
+    Dialog {
+        id: dgpuAppsDialog
+        objectName: "dgpuAppsDialog"
+        anchors.centerIn: parent
+        width: window.width - 24
+        height: Math.min(implicitHeight, window.height - 24)
+        modal: true
+        padding: 16
+        topPadding: 14
+
+        background: Rectangle {
+            color: Theme.surface
+            border.color: Theme.border
+            radius: 6
+        }
+
+        contentItem: Flickable {
+            implicitHeight: appsColumn.implicitHeight
+            contentHeight: appsColumn.implicitHeight
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+
+            ColumnLayout {
+                id: appsColumn
+                width: parent.width
+                spacing: 10
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    Label {
+                        Layout.fillWidth: true
+                        text: qsTr("Apps using the dGPU")
+                        font.pixelSize: 16
+                        font.bold: true
+                        color: Theme.textPrimary
+                    }
+                    FlatButton {
+                        Layout.preferredWidth: 32
+                        Layout.preferredHeight: 28
+                        text: "✕"
+                        onClicked: dgpuAppsDialog.close()
+                    }
+                }
+
+                Label {
+                    Layout.fillWidth: true
+                    visible: GpuAppManager.apps.length === 0
+                    text: SystemMonitor.dgpuState === "suspended"
+                          ? qsTr("The dGPU is sleeping – no app is using it.")
+                          : qsTr("No app is using the dGPU right now.")
+                    wrapMode: Text.WordWrap
+                    font.pixelSize: 13
+                    color: Theme.textSecondary
+                }
+
+                Repeater {
+                    model: GpuAppManager.apps
+
+                    delegate: Rectangle {
+                        id: appRow
+                        required property var modelData
+                        readonly property bool isDesktop: modelData.kind === "desktop"
+                        readonly property bool isCuda: modelData.kind === "cuda"
+
+                        Layout.fillWidth: true
+                        implicitHeight: appRowColumn.implicitHeight + 20
+                        radius: 5
+                        color: Theme.buttonBackground
+                        opacity: isDesktop ? 0.6 : 1.0
+
+                        ColumnLayout {
+                            id: appRowColumn
+                            anchors.fill: parent
+                            anchors.margins: 10
+                            spacing: 8
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 8
+
+                                Label {
+                                    text: appRow.modelData.name
+                                    font.pixelSize: 14
+                                    font.bold: true
+                                    color: Theme.textPrimary
+                                    elide: Text.ElideRight
+                                    Layout.maximumWidth: 200
+                                }
+                                Rectangle {
+                                    radius: 3
+                                    implicitWidth: kindLabel.implicitWidth + 10
+                                    implicitHeight: 18
+                                    color: appRow.isCuda ? Theme.colorCustom
+                                         : appRow.isDesktop ? Theme.borderHover : Theme.accentDark
+                                    Label {
+                                        id: kindLabel
+                                        anchors.centerIn: parent
+                                        text: appRow.isCuda ? "CUDA" : appRow.isDesktop ? qsTr("Desktop") : qsTr("Graphics")
+                                        font.pixelSize: 11
+                                        font.bold: true
+                                        color: "white"
+                                    }
+                                }
+                                Item { Layout.fillWidth: true }
+                                Label {
+                                    text: "PID " + appRow.modelData.pids.join(", ")
+                                    font.pixelSize: 11
+                                    color: Theme.textSecondary
+                                    elide: Text.ElideRight
+                                    Layout.maximumWidth: 120
+                                }
+                            }
+
+                            // Explanation for apps that can't be pinned
+                            Label {
+                                Layout.fillWidth: true
+                                visible: !appRow.modelData.canForce
+                                wrapMode: Text.WordWrap
+                                font.pixelSize: 12
+                                color: Theme.textSecondary
+                                text: appRow.isDesktop
+                                      ? qsTr("Desktop shell – uses a tiny context on the dGPU; that's normal and harmless.")
+                                      : appRow.isCuda
+                                        ? qsTr("Computes on the NVIDIA GPU (CUDA) and can't run on the iGPU. Close it to let the dGPU sleep.")
+                                        : qsTr("Started without a launcher (e.g. from a terminal). Close it and start it with GSK_RENDERER=ngl or __EGL_VENDOR_LIBRARY_FILENAMES set to Mesa.")
+                            }
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                visible: !appRow.isDesktop
+                                spacing: 8
+
+                                DarkCheckBox {
+                                    visible: appRow.modelData.canForce
+                                    text: qsTr("Always iGPU")
+                                    checked: appRow.modelData.forced
+                                    onToggled: GpuAppManager.setForceIgpu(appRow.modelData.desktopFile, checked)
+                                    ToolTip.visible: hovered
+                                    ToolTip.delay: 600
+                                    ToolTip.text: qsTr("Starts this app on the iGPU from now on (takes effect on its next start)")
+                                }
+                                Item { Layout.fillWidth: true }
+                                FlatButton {
+                                    visible: appRow.modelData.canRestart
+                                    Layout.preferredWidth: 130
+                                    Layout.preferredHeight: 28
+                                    text: qsTr("Restart on iGPU")
+                                    onClicked: appActionDialog.ask(appRow.modelData, "restart")
+                                }
+                                FlatButton {
+                                    Layout.preferredWidth: 70
+                                    Layout.preferredHeight: 28
+                                    text: qsTr("Close")
+                                    onClicked: appActionDialog.ask(appRow.modelData, "close")
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Apps pinned to the iGPU
+                Label {
+                    visible: GpuAppManager.rules.length > 0
+                    Layout.topMargin: 6
+                    text: qsTr("Always on iGPU")
+                    font.pixelSize: 14
+                    font.bold: true
+                    color: Theme.textPrimary
+                }
+
+                Repeater {
+                    model: GpuAppManager.rules
+                    delegate: RowLayout {
+                        required property var modelData
+                        Layout.fillWidth: true
+                        spacing: 8
+                        Image {
+                            source: "qrc:/icons/gpu-eco.svg"
+                            sourceSize: Qt.size(16, 16)
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            text: modelData.name !== "" ? modelData.name : modelData.desktopId
+                            font.pixelSize: 13
+                            color: Theme.textPrimary
+                            elide: Text.ElideRight
+                        }
+                        FlatButton {
+                            Layout.preferredWidth: 80
+                            Layout.preferredHeight: 26
+                            text: qsTr("Remove")
+                            onClicked: GpuAppManager.removeRule(modelData.desktopId)
+                        }
+                    }
+                }
+
+                Label {
+                    Layout.fillWidth: true
+                    Layout.topMargin: 4
+                    wrapMode: Text.WordWrap
+                    font.pixelSize: 11
+                    color: Theme.textSecondary
+                    text: qsTr("A running app can't move to another GPU. \"Restart on iGPU\" closes it and starts it again with iGPU-only settings. In Eco mode the dGPU is off completely.")
+                }
+            }
+        }
+    }
+
+    // Confirmation before closing apps (unsaved work is lost)
+    Dialog {
+        id: appActionDialog
+        property var app: ({})
+        property string action: ""
+        function ask(appData, what) {
+            app = appData
+            action = what
+            open()
+        }
+        title: action === "restart" ? qsTr("Restart %1 on the iGPU?").arg(app.name)
+                                    : qsTr("Close %1?").arg(app.name)
+        anchors.centerIn: parent
+        modal: true
+        standardButtons: Dialog.Ok | Dialog.Cancel
+        onAccepted: {
+            if (action === "restart")
+                GpuAppManager.restartOnIgpu(app.key)
+            else
+                GpuAppManager.terminate(app.key)
+        }
+
+        background: Rectangle {
+            color: Theme.surface
+            border.color: Theme.border
+            radius: 6
+        }
+
+        Label {
+            width: 320
+            wrapMode: Text.WordWrap
+            color: Theme.textPrimary
+            text: qsTr("All windows of %1 will be closed – unsaved work is lost.").arg(appActionDialog.app.name)
+                  + (appActionDialog.action === "restart" ? " " + qsTr("It is started again on the iGPU right away.") : "")
+        }
+    }
+
     // Error messages from all controllers
     Rectangle {
         id: errorToast
@@ -1057,8 +1323,9 @@ ApplicationWindow {
         opacity: 0
         z: 100
 
-        function show(text) {
+        function show(text, bg) {
             message = text
+            color = bg !== undefined ? bg : Theme.error
             opacity = 1
             toastTimer.restart()
         }
