@@ -25,6 +25,7 @@ using namespace Qt::StringLiterals;
 #include "controllers/AuraController.h"
 #include "controllers/SystemMonitor.h"
 #include "controllers/SlashController.h"
+#include "controllers/GpuAppManager.h"
 #include "tray/TrayManager.h"
 
 int main(int argc, char *argv[])
@@ -68,6 +69,7 @@ int main(int argc, char *argv[])
     AuraController auraController(&asusdClient);
     SystemMonitor systemMonitor;
     SlashController slashController(&asusdClient);
+    GpuAppManager gpuAppManager(&systemMonitor);
 
     // Every error is shown exactly once in the UI
     QObject::connect(&asusdClient, &AsusdClient::errorOccurred, &notifications, &Notifications::reportError);
@@ -78,6 +80,8 @@ int main(int argc, char *argv[])
     QObject::connect(&fanController, &FanController::errorOccurred, &notifications, &Notifications::reportError);
     QObject::connect(&auraController, &AuraController::errorOccurred, &notifications, &Notifications::reportError);
     QObject::connect(&slashController, &SlashController::errorOccurred, &notifications, &Notifications::reportError);
+    QObject::connect(&gpuAppManager, &GpuAppManager::errorOccurred, &notifications, &Notifications::reportError);
+    QObject::connect(&gpuAppManager, &GpuAppManager::info, &notifications, &Notifications::reportInfo);
 
     // GPU "Optimized" mode follows the power source
     QObject::connect(&systemMonitor, &SystemMonitor::onBatteryChanged,
@@ -109,6 +113,7 @@ int main(int argc, char *argv[])
     qmlRegisterSingletonInstance("GHelperLinux", 1, 0, "AuraController", &auraController);
     qmlRegisterSingletonInstance("GHelperLinux", 1, 0, "SystemMonitor", &systemMonitor);
     qmlRegisterSingletonInstance("GHelperLinux", 1, 0, "SlashController", &slashController);
+    qmlRegisterSingletonInstance("GHelperLinux", 1, 0, "GpuAppManager", &gpuAppManager);
     qmlRegisterSingletonInstance("GHelperLinux", 1, 0, "TrayManager", &trayManager);
 
     // Device name for the window title, e.g. "ROG Zephyrus G14 GA403WW"
@@ -167,6 +172,14 @@ int main(int argc, char *argv[])
     if (!screenshotPath.isEmpty()) {
         if (window)
             window->show();
+        // GHELPER_OPEN=<objectName> opens a dialog/popup before the shot
+        const QString openName = qEnvironmentVariable("GHELPER_OPEN");
+        if (!openName.isEmpty()) {
+            QTimer::singleShot(2000, &app, [rootObject, openName]() {
+                if (QObject *popup = rootObject->findChild<QObject *>(openName))
+                    QMetaObject::invokeMethod(popup, "open");
+            });
+        }
         QTimer::singleShot(3000, &app, [window, screenshotPath]() {
             if (auto *quickWindow = qobject_cast<QQuickWindow *>(window))
                 quickWindow->grabWindow().save(screenshotPath);

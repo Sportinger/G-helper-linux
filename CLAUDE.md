@@ -26,6 +26,7 @@ GHELPER_SCREENSHOT=/pfad/shot.png QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=sof
 ```
 
 Rendert das Hauptfenster nach 3 s in eine PNG-Datei und beendet sich.
+Mit `GHELPER_OPEN=<objectName>` (z. B. `dgpuAppsDialog`) wird vorher ein Dialog geöffnet.
 
 ## Git Workflow
 
