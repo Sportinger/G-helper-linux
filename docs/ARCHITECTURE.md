@@ -34,7 +34,16 @@ Profile numbers differ: asusd uses Balanced 0, Performance 1, Quiet 2; the app u
 In Standard mode the driver can cut the power of the idle dGPU (runtime D3). `SystemMonitor.dgpuPowered` reads the PCI
 power state, because "suspended" alone does not prove that the GPU is without power.
 
+## NVIDIA only on demand
+
+A running process can't change its GPU, and a global environment variable would also hide NVIDIA from programs started
+in terminals. `GpuAppManager` therefore reacts to apps it finds on the dGPU and writes a copy of their launcher to
+`~/.local/share/applications` that starts them with Mesa only (`X-GHelper-iGPU`, automatic ones also `X-GHelper-Auto`).
+An existing launcher of the user is backed up and restored when the rule goes away. Copies are refreshed at start.
+Only apps that were really started through a launcher are pinned automatically. Programs that are started some other way,
+for example by a script, are not covered.
+
 ## Load
 
 `SystemMonitor` and `BatteryController` poll every second only while the window is visible. Hidden, only the power
-source is checked every 5 s. asusd is watched through D-Bus signals, without polling.
+source is checked every 5 s and, in on-demand mode, the users of an awake dGPU once a minute. asusd is watched through D-Bus signals, without polling.

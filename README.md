@@ -17,6 +17,7 @@ A lightweight Qt/QML control tool for ASUS ROG laptops on Linux, inspired by [G-
 - **Automatic mode** (optional): another mode on battery than on the charger.
 - **GPU**: Eco, Standard, Ultimate and Optimized. Takes effect after a restart.
 - **dGPU status**: shows whether the NVIDIA GPU really has no power and which apps keep it awake; apps can be pinned to the iGPU.
+- **NVIDIA only on demand** (optional): apps that wake the dGPU are moved to the iGPU from their next start on. Games, CUDA programs and apps you allow keep using NVIDIA.
 - **Keyboard and Slash lighting**, **battery charge limit**, **tray icon**.
 
 Fn+F5 and `asusctl` keep working; the app follows changes made there.

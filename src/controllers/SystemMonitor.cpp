@@ -157,6 +157,11 @@ void SystemMonitor::update()
     // In the background only the power source matters (automatic modes)
     if (!m_active) {
         readBatteryPower();
+        if (m_watchDgpuUsers && ++m_backgroundTick >= DGPU_WATCH_TICKS) {
+            m_backgroundTick = 0;
+            m_dgpuTick = 0;   // ask nvidia-smi right away
+            readDgpuInfo();   // only does so if the card is awake anyway
+        }
         return;
     }
 

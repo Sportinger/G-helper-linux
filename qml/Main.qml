@@ -922,6 +922,42 @@ ApplicationWindow {
                     }
                 }
 
+                // === On demand ===
+                Rectangle {
+                    Layout.fillWidth: true
+                    implicitHeight: onDemandColumn.implicitHeight + 20
+                    radius: 7
+                    color: GpuAppManager.onDemand ? Theme.colorWithAlpha(Theme.colorEco, 0.16) : Theme.buttonBackground
+
+                    ColumnLayout {
+                        id: onDemandColumn
+                        anchors.fill: parent
+                        anchors.margins: 10
+                        spacing: 4
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Label {
+                                Layout.fillWidth: true
+                                text: qsTr("NVIDIA only on demand")
+                                font.pixelSize: 14
+                                font.bold: true
+                                color: Theme.textPrimary
+                            }
+                            DarkSwitch {
+                                checked: GpuAppManager.onDemand
+                                onToggled: GpuAppManager.onDemand = checked
+                            }
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            wrapMode: Text.WordWrap
+                            font.pixelSize: 12
+                            color: Theme.textSecondary
+                            text: qsTr("Apps that wake the dGPU use the iGPU from their next start on. Games, CUDA programs and the apps you allow keep using NVIDIA.")
+                        }
+                    }
+                }
+
                 Label {
                     Layout.fillWidth: true
                     visible: GpuAppManager.apps.length === 0
@@ -999,7 +1035,7 @@ ApplicationWindow {
                                 font.pixelSize: 12
                                 color: Theme.textSecondary
                                 text: appRow.isDesktop
-                                      ? qsTr("Desktop shell – uses a tiny context on the dGPU; that's normal and harmless.")
+                                      ? qsTr("Part of the desktop, can't be moved to the iGPU here.")
                                       : appRow.isCuda
                                         ? qsTr("Computes on the NVIDIA GPU (CUDA) and can't run on the iGPU. Close it to let the dGPU sleep.")
                                         : qsTr("Started without a launcher (e.g. from a terminal). Close it and start it with GSK_RENDERER=ngl or __EGL_VENDOR_LIBRARY_FILENAMES set to Mesa.")
@@ -1014,7 +1050,10 @@ ApplicationWindow {
                                     visible: appRow.modelData.canForce
                                     text: qsTr("Always iGPU")
                                     checked: appRow.modelData.forced
-                                    onToggled: GpuAppManager.setForceIgpu(appRow.modelData.desktopFile, checked)
+                                    onToggled: {
+                                        GpuAppManager.setForceIgpu(appRow.modelData.desktopFile, checked)
+                                        checked = Qt.binding(() => appRow.modelData.forced)   // may have failed
+                                    }
                                     ToolTip.visible: hovered
                                     ToolTip.delay: 600
                                     ToolTip.text: qsTr("Starts this app on the iGPU from now on (takes effect on its next start)")
@@ -1034,6 +1073,43 @@ ApplicationWindow {
                                     onClicked: appActionDialog.ask(appRow.modelData, "close")
                                 }
                             }
+                        }
+                    }
+                }
+
+                // Apps that may use NVIDIA in on-demand mode
+                Label {
+                    visible: allowedRepeater.count > 0
+                    Layout.topMargin: 6
+                    text: qsTr("May use NVIDIA")
+                    font.pixelSize: 14
+                    font.bold: true
+                    color: Theme.textPrimary
+                }
+
+                Repeater {
+                    id: allowedRepeater
+                    model: GpuAppManager.onDemand ? GpuAppManager.allowedApps : []
+                    delegate: RowLayout {
+                        required property var modelData
+                        Layout.fillWidth: true
+                        spacing: 8
+                        Image {
+                            source: "qrc:/icons/gpu-ultimate.svg"
+                            sourceSize: Qt.size(16, 16)
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            text: modelData.name
+                            font.pixelSize: 13
+                            color: Theme.textPrimary
+                            elide: Text.ElideRight
+                        }
+                        FlatButton {
+                            Layout.preferredWidth: 80
+                            Layout.preferredHeight: 26
+                            text: qsTr("Remove")
+                            onClicked: GpuAppManager.removeAllowed(modelData.desktopId)
                         }
                     }
                 }
@@ -1068,7 +1144,7 @@ ApplicationWindow {
                         FlatButton {
                             Layout.preferredWidth: 80
                             Layout.preferredHeight: 26
-                            text: qsTr("Remove")
+                            text: GpuAppManager.onDemand ? qsTr("Allow") : qsTr("Remove")
                             onClicked: GpuAppManager.removeRule(modelData.desktopId)
                         }
                     }

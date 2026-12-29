@@ -148,14 +148,22 @@ if(BUILD_TESTING)
         target_include_directories(${test} PRIVATE src src/core src/dbus src/controllers)
         target_link_libraries(${test} PRIVATE Qt6::Core Qt6::Gui Qt6::DBus Qt6::Test)
     endforeach()
+    qt_add_executable(tst_gpuapps tests/tst_gpuapps.cpp
+        src/controllers/GpuAppManager.cpp src/controllers/GpuAppManager.h
+        src/controllers/SystemMonitor.cpp src/controllers/SystemMonitor.h
+        src/core/PowerSupply.cpp src/core/DesktopEntries.cpp
+    )
+    target_include_directories(tst_gpuapps PRIVATE src src/core src/controllers)
+    target_link_libraries(tst_gpuapps PRIVATE Qt6::Core Qt6::Gui Qt6::DBus Qt6::Test)
     target_compile_definitions(tst_modes PRIVATE MOCK_ASUSD="${CMAKE_CURRENT_SOURCE_DIR}/tests/mock_asusd.py")
 
     set(private_bus ${CMAKE_CURRENT_SOURCE_DIR}/tests/private_bus.sh)
     add_test(NAME core COMMAND tst_core)
+    add_test(NAME gpuapps COMMAND tst_gpuapps)
     foreach(part 1 2 3 4)
         add_test(NAME modes_${part} COMMAND ${private_bus} $<TARGET_FILE:tst_modes>)
         set_tests_properties(modes_${part} PROPERTIES ENVIRONMENT SHARD=${part}/4 TIMEOUT 120)
     endforeach()
     add_test(NAME single_instance COMMAND ${private_bus} ${CMAKE_CURRENT_SOURCE_DIR}/tests/single_instance.sh $<TARGET_FILE:${PROJECT_NAME}>)
-    set_tests_properties(core single_instance PROPERTIES TIMEOUT 120)
+    set_tests_properties(core gpuapps single_instance PROPERTIES TIMEOUT 120)
 endif()
