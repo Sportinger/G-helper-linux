@@ -1,0 +1,8 @@
+{
+  "uuid": "g-helper-linux@sportinger.github.io",
+  "name": "G-Helper Linux",
+  "description": "A click on the G-Helper icon opens its window right away (right click: menu), and the window opens in the corner next to it, with the editor on its left.",
+  "url": "https://github.com/Sportinger/G-helper-linux",
+  "shell-version": ["48", "49", "50"],
+  "version": 2
+}

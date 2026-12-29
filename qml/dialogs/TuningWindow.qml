@@ -11,7 +11,7 @@ import "../components"
 // in use apply at once.
 Window {
     id: root
-    title: qsTr("Fans + Power")
+    title: qsTr("Modes, Fans + Power")
     width: 540
     height: Math.min(720, Screen.desktopAvailableHeight - 60)
     minimumWidth: 480

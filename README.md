@@ -44,6 +44,19 @@ cmake --build build
 ./build/g-helper-linux
 ```
 
+## GNOME: open with one click
+
+GNOME always shows the menu when you click a tray icon, and on Wayland it doesn't let apps choose where their window
+appears. The small extension in `desktop/gnome-extension` changes both: a left click opens G-Helper in the corner below
+the icon (another click hides it), a right click shows the menu. The editor opens to the left of the main window.
+
+```bash
+mkdir -p ~/.local/share/gnome-shell/extensions
+cp -r desktop/gnome-extension/* ~/.local/share/gnome-shell/extensions/
+# Log out and in, then:
+gnome-extensions enable g-helper-linux@sportinger.github.io
+```
+
 ## Tests
 
 ```bash
@@ -54,7 +67,7 @@ They run on a private D-Bus against a stand-in for asusd and never change settin
 Needs `python3-dbus` and `python3-gi`.
 
 `tests/private_bus.sh tests/gnome_sandbox.sh "$PWD/build/g-helper-linux"` additionally runs the app in an invisible GNOME Shell of its own.
-Use it after every change to the tray icon.
+Use it after every change to the tray icon or the GNOME extension.
 
 ## Credits
 
