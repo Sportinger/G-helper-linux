@@ -9,8 +9,14 @@ here=$(dirname "$(readlink -f "$0")")
 tmp=$(mktemp -d)
 mkdir -m 700 "$tmp/run"
 export HOME="$tmp" XDG_RUNTIME_DIR="$tmp/run" XDG_CONFIG_HOME="$tmp/config" XDG_DATA_HOME="$tmp/data" XDG_CACHE_HOME="$tmp/cache"
-export XDG_CURRENT_DESKTOP=ubuntu:GNOME GSETTINGS_BACKEND=memory
+export XDG_CURRENT_DESKTOP=ubuntu:GNOME GSETTINGS_BACKEND=keyfile
 unset DISPLAY WAYLAND_DISPLAY XAUTHORITY XDG_SESSION_ID GNOME_SETUP_DISPLAY
+
+# The desktop icons extension kills every process of its kind on the machine at
+# start, including the one of the real session (the desktop flickers).
+mkdir -p "$XDG_CONFIG_HOME/glib-2.0/settings"
+printf "[org/gnome/shell]\ndisabled-extensions=['ding@rastersoft.com']\n" > "$XDG_CONFIG_HOME/glib-2.0/settings/keyfile"
+[ "$(gsettings get org.gnome.shell disabled-extensions)" = "['ding@rastersoft.com']" ] || { echo "FAIL: settings not isolated"; exit 1; }
 
 python3 "$here/mock_asusd.py" >/dev/null & mock=$!
 gnome-shell --headless --mode=ubuntu --virtual-monitor 1280x800 --wayland-display sandbox-0 >"$tmp/shell.log" 2>&1 & shell=$!
