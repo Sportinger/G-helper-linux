@@ -134,6 +134,10 @@ install(FILES desktop/g-helper-linux.svg
     DESTINATION share/icons/hicolor/scalable/apps
 )
 
+install(DIRECTORY desktop/gnome-extension/
+    DESTINATION share/gnome-shell/extensions
+)
+
 # Tests (never touch the hardware: they use a private bus and a mock of asusd)
 include(CTest)
 if(BUILD_TESTING)

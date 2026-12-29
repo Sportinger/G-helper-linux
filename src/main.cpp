@@ -155,14 +155,17 @@ int main(int argc, char *argv[])
     QObject *rootObject = engine.rootObjects().first();
     QWindow *window = qobject_cast<QWindow*>(rootObject);
 
-    // Position window at bottom right of the screen it is on
+    // In the corner of the screen where the tray usually is: next to the panel,
+    // on the right. On Wayland only the GNOME extension can do this.
     auto positionWindow = [window]() {
         if (!window) return;
         QScreen *screen = window->screen() ? window->screen() : QGuiApplication::primaryScreen();
         if (screen) {
             const QRect availableGeometry = screen->availableGeometry();
             const int x = availableGeometry.right() - window->width() - 12;
-            const int y = availableGeometry.bottom() - window->height() - 12;
+            const bool panelOnTop = availableGeometry.top() > screen->geometry().top();
+            const int y = panelOnTop ? availableGeometry.top() + 12
+                                     : availableGeometry.bottom() - window->height() - 12;
             window->setPosition(x, y);
         }
     };
