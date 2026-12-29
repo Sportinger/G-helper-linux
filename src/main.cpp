@@ -6,7 +6,7 @@
 #include <QIcon>
 #include <QScreen>
 #include <QWindow>
-#include <QSystemTrayIcon>
+#include <QDebug>
 #include <QQuickWindow>
 #include <QTimer>
 
@@ -15,13 +15,13 @@ using namespace Qt::StringLiterals;
 #include "core/Settings.h"
 #include "core/Notifications.h"
 #include "core/PowerSupply.h"
+#include "core/SingleInstance.h"
 #include "dbus/DBusWatcher.h"
 #include "dbus/AsusdClient.h"
 #include "dbus/SuperGfxClient.h"
-#include "controllers/PerformanceController.h"
+#include "controllers/ModeController.h"
 #include "controllers/GpuController.h"
 #include "controllers/BatteryController.h"
-#include "controllers/FanController.h"
 #include "controllers/AuraController.h"
 #include "controllers/SystemMonitor.h"
 #include "controllers/SlashController.h"
@@ -48,6 +48,16 @@ int main(int argc, char *argv[])
     parser.addOption(minimizedOption);
     parser.process(app);
 
+    const QString screenshotPath = qEnvironmentVariable("GHELPER_SCREENSHOT");
+
+    SingleInstance instance;
+    if (screenshotPath.isEmpty() && !instance.acquire()) {
+        // --minimized comes from the autostart: nothing to show then
+        if (!parser.isSet(minimizedOption) && !SingleInstance::activateOther())
+            qWarning() << "G-Helper is already running but doesn't respond";
+        return 0;
+    }
+
     QQuickStyle::setStyle("Basic");
 
     // Initialize core components
@@ -62,10 +72,9 @@ int main(int argc, char *argv[])
     SuperGfxClient superGfxClient;
 
     // Initialize controllers
-    PerformanceController performanceController(&asusdClient);
+    ModeController modeController(&asusdClient, []() { return !PowerSupply::isOnAc(); });
     GpuController gpuController(&superGfxClient, &asusdClient);
     BatteryController batteryController(&asusdClient);
-    FanController fanController(&asusdClient);
     AuraController auraController(&asusdClient);
     SystemMonitor systemMonitor;
     SlashController slashController(&asusdClient);
@@ -74,10 +83,9 @@ int main(int argc, char *argv[])
     // Every error is shown exactly once in the UI
     QObject::connect(&asusdClient, &AsusdClient::errorOccurred, &notifications, &Notifications::reportError);
     QObject::connect(&superGfxClient, &SuperGfxClient::errorOccurred, &notifications, &Notifications::reportError);
-    QObject::connect(&performanceController, &PerformanceController::errorOccurred, &notifications, &Notifications::reportError);
+    QObject::connect(&modeController, &ModeController::errorOccurred, &notifications, &Notifications::reportError);
     QObject::connect(&gpuController, &GpuController::errorOccurred, &notifications, &Notifications::reportError);
     QObject::connect(&batteryController, &BatteryController::errorOccurred, &notifications, &Notifications::reportError);
-    QObject::connect(&fanController, &FanController::errorOccurred, &notifications, &Notifications::reportError);
     QObject::connect(&auraController, &AuraController::errorOccurred, &notifications, &Notifications::reportError);
     QObject::connect(&slashController, &SlashController::errorOccurred, &notifications, &Notifications::reportError);
     QObject::connect(&gpuAppManager, &GpuAppManager::errorOccurred, &notifications, &Notifications::reportError);
@@ -86,17 +94,19 @@ int main(int argc, char *argv[])
     // GPU "Optimized" mode follows the power source
     QObject::connect(&systemMonitor, &SystemMonitor::onBatteryChanged,
                      &gpuController, &GpuController::setOnBattery);
+    QObject::connect(&systemMonitor, &SystemMonitor::onBatteryChanged,
+                     &modeController, &ModeController::setOnBattery);
 
     // Initialize tray manager
-    TrayManager trayManager(&performanceController, &gpuController);
+    TrayManager trayManager(&modeController, &gpuController);
     trayManager.setVisible(settings.showTrayIcon());
     QObject::connect(&settings, &Settings::showTrayIconChanged, &trayManager, [&]() {
         trayManager.setVisible(settings.showTrayIcon());
     });
 
     // Keep running in the tray when the window is closed/hidden
-    const bool trayAvailable = QSystemTrayIcon::isSystemTrayAvailable();
-    app.setQuitOnLastWindowClosed(!trayAvailable);
+    // (Main.qml quits explicitly when there is no tray icon)
+    app.setQuitOnLastWindowClosed(false);
 
     // Setup QML engine
     QQmlApplicationEngine engine;
@@ -106,10 +116,9 @@ int main(int argc, char *argv[])
     qmlRegisterSingletonInstance("GHelperLinux", 1, 0, "Settings", &settings);
     qmlRegisterSingletonInstance("GHelperLinux", 1, 0, "Notifications", &notifications);
     qmlRegisterSingletonInstance("GHelperLinux", 1, 0, "DBusWatcher", &dbusWatcher);
-    qmlRegisterSingletonInstance("GHelperLinux", 1, 0, "PerformanceController", &performanceController);
+    qmlRegisterSingletonInstance("GHelperLinux", 1, 0, "ModeController", &modeController);
     qmlRegisterSingletonInstance("GHelperLinux", 1, 0, "GpuController", &gpuController);
     qmlRegisterSingletonInstance("GHelperLinux", 1, 0, "BatteryController", &batteryController);
-    qmlRegisterSingletonInstance("GHelperLinux", 1, 0, "FanController", &fanController);
     qmlRegisterSingletonInstance("GHelperLinux", 1, 0, "AuraController", &auraController);
     qmlRegisterSingletonInstance("GHelperLinux", 1, 0, "SystemMonitor", &systemMonitor);
     qmlRegisterSingletonInstance("GHelperLinux", 1, 0, "SlashController", &slashController);
@@ -156,19 +165,39 @@ int main(int argc, char *argv[])
     // Reposition when shown from tray
     QObject::connect(&trayManager, &TrayManager::showWindowRequested, positionWindow);
 
-    // Start hidden only if there is a tray icon to bring the window back
-    const bool startHidden = (parser.isSet(minimizedOption) || settings.startMinimized())
-                             && trayAvailable && settings.showTrayIcon();
-    if (window && !startHidden)
-        window->show();
+    // A second start brings this window to the front
+    QObject::connect(&instance, &SingleInstance::activated, &trayManager, &TrayManager::requestShowWindow);
 
-    // Start monitoring
+    // Read sensors only while someone is looking
+    auto updateActivity = [&]() {
+        const bool visible = window && window->isVisible() && window->visibility() != QWindow::Minimized;
+        systemMonitor.setActive(visible);
+        batteryController.setActive(visible);
+        if (visible) {
+            modeController.refresh();
+            gpuController.refresh();
+        }
+    };
+    if (window)
+        QObject::connect(window, &QWindow::visibilityChanged, &systemMonitor, updateActivity);
+    updateActivity();
     systemMonitor.start();
+
+    // Start hidden only if there is a tray icon to bring the window back. At
+    // login the tray may need a moment to appear.
+    const bool startHidden = (parser.isSet(minimizedOption) || settings.startMinimized()) && settings.showTrayIcon();
+    if (window && !startHidden) {
+        window->show();
+    } else if (window) {
+        QTimer::singleShot(20000, &trayManager, [&trayManager]() {
+            if (!trayManager.isVisible())
+                trayManager.requestShowWindow();
+        });
+    }
 
     // Development aid: GHELPER_SCREENSHOT=/path/shot.png renders the main
     // window into a PNG after it has loaded its data, then exits.
     // Use with QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software.
-    const QString screenshotPath = qEnvironmentVariable("GHELPER_SCREENSHOT");
     if (!screenshotPath.isEmpty()) {
         if (window)
             window->show();
@@ -176,12 +205,20 @@ int main(int argc, char *argv[])
         const QString openName = qEnvironmentVariable("GHELPER_OPEN");
         if (!openName.isEmpty()) {
             QTimer::singleShot(2000, &app, [rootObject, openName]() {
-                if (QObject *popup = rootObject->findChild<QObject *>(openName))
+                // "tuning0"/"tuning1": the fans/power page of the preset window
+                if (openName.startsWith(QLatin1String("tuning")))
+                    QMetaObject::invokeMethod(rootObject, "openTuning", Q_ARG(QVariant, openName.right(1).toInt()));
+                else if (QObject *popup = rootObject->findChild<QObject *>(openName))
                     QMetaObject::invokeMethod(popup, "open");
             });
         }
         QTimer::singleShot(3000, &app, [window, screenshotPath]() {
-            if (auto *quickWindow = qobject_cast<QQuickWindow *>(window))
+            QWindow *shown = window;
+            for (QWindow *w : QGuiApplication::topLevelWindows()) {
+                if (w != window && w->isVisible() && qobject_cast<QQuickWindow *>(w))
+                    shown = w;
+            }
+            if (auto *quickWindow = qobject_cast<QQuickWindow *>(shown))
                 quickWindow->grabWindow().save(screenshotPath);
             QCoreApplication::quit();
         });

@@ -2,11 +2,13 @@
 #include <QDBusArgument>
 #include <QDBusConnectionInterface>
 #include <QDBusMessage>
+#include <QDBusPendingReply>
 #include <QDBusReply>
 #include <QDBusVariant>
 #include <QDebug>
 #include <QRegularExpression>
 #include <QXmlStreamReader>
+#include <algorithm>
 
 namespace {
 
@@ -144,6 +146,7 @@ void AsusdClient::disconnectFromService()
 
     m_auraPath.clear();
     m_slashPath.clear();
+    m_armouryAttributes.clear();
     m_hasDgpuDisable = false;
     m_hasGpuMux = false;
     m_connected = false;
@@ -180,6 +183,7 @@ void AsusdClient::findDevices()
     }
 
     const QStringList armoury = childNodes(introspect(SERVICE, ARMOURY_ROOT));
+    m_armouryAttributes = armoury;
     m_hasDgpuDisable = armoury.contains(QLatin1String("dgpu_disable"));
     m_hasGpuMux = armoury.contains(QLatin1String("gpu_mux_mode"));
 
@@ -204,18 +208,20 @@ void AsusdClient::refresh()
 // --- Generic property helpers --------------------------------------------
 
 void AsusdClient::getProperty(const QString &path, const QString &interface, const QString &name,
-                              std::function<void(const QVariant &)> onSuccess)
+                              std::function<void(const QVariant &)> onSuccess,
+                              std::function<void()> onError)
 {
     QDBusMessage msg = QDBusMessage::createMethodCall(SERVICE, path, INTERFACE_PROPERTIES, "Get");
     msg << interface << name;
 
     auto *watcher = new QDBusPendingCallWatcher(QDBusConnection::systemBus().asyncCall(msg), this);
     connect(watcher, &QDBusPendingCallWatcher::finished, this,
-            [name, onSuccess](QDBusPendingCallWatcher *w) {
+            [name, onSuccess, onError](QDBusPendingCallWatcher *w) {
         w->deleteLater();
         const QDBusMessage reply = w->reply();
         if (reply.type() == QDBusMessage::ErrorMessage || reply.arguments().isEmpty()) {
             qWarning() << "AsusdClient: failed to read" << name << ":" << reply.errorMessage();
+            if (onError) onError();
             return;
         }
         onSuccess(reply.arguments().constFirst().value<QDBusVariant>().variant());
@@ -293,6 +299,13 @@ void AsusdClient::fetchPlatformProfile()
     });
 }
 
+void AsusdClient::readPlatformProfile(std::function<void(bool, int)> done)
+{
+    getProperty(PATH_PLATFORM, INTERFACE_PLATFORM, "PlatformProfile",
+                [done](const QVariant &value) { done(true, profileFromDbus(value.toUInt())); },
+                [done]() { done(false, ProfileBalanced); });
+}
+
 void AsusdClient::fetchPlatformProfileChoices()
 {
     getProperty(PATH_PLATFORM, INTERFACE_PLATFORM, "PlatformProfileChoices", [this](const QVariant &value) {
@@ -313,25 +326,28 @@ void AsusdClient::fetchPlatformProfileChoices()
     });
 }
 
-void AsusdClient::setPlatformProfile(int profile)
+void AsusdClient::setPlatformProfile(int profile, Done done)
 {
     if (profile < ProfileQuiet || profile > ProfilePerformance) {
         qWarning() << "AsusdClient: invalid profile" << profile;
+        if (done) done(false);
         return;
     }
 
     setProperty(PATH_PLATFORM, INTERFACE_PLATFORM, "PlatformProfile",
                 QVariant::fromValue(profileToDbus(profile)),
-                [this, profile]() {
+                [this, profile, done]() {
                     if (m_platformProfile != profile) {
                         m_platformProfile = profile;
                         emit platformProfileChanged(profile);
                     }
+                    if (done) done(true);
                 },
                 tr("Failed to set performance profile"),
-                [this]() {
+                [this, done]() {
                     // Re-sync the UI with the real hardware state
                     fetchPlatformProfile();
+                    if (done) done(false);
                 });
 }
 
@@ -512,6 +528,9 @@ void AsusdClient::onPropertiesChanged(const QString &interface, const QVariantMa
             fetchPlatformProfile();
         }
 
+        if (changed.contains("EnablePptGroup") || invalidated.contains("EnablePptGroup"))
+            emit powerTuningChanged();
+
         if (changed.contains("ChargeControlEndThreshold")) {
             const quint8 limit = static_cast<quint8>(changed.value("ChargeControlEndThreshold").toUInt());
             if (m_chargeLimit != limit) {
@@ -595,14 +614,63 @@ void AsusdClient::onArmouryPropertiesChanged(const QString &interface, const QVa
     fetchArmouryGpu();
 }
 
+// --- Power limits (asus-armoury) ---------------------------------------------
+
+void AsusdClient::readPowerTuning(std::function<void(bool, bool)> done)
+{
+    getProperty(PATH_PLATFORM, INTERFACE_PLATFORM, "EnablePptGroup",
+                [done](const QVariant &value) { done(true, value.toBool()); },
+                [done]() { done(false, false); });
+}
+
+void AsusdClient::setPowerTuning(bool enabled, Done done)
+{
+    setProperty(PATH_PLATFORM, INTERFACE_PLATFORM, "EnablePptGroup", QVariant::fromValue(enabled),
+                [done]() { done(true); }, tr("Failed to switch custom power limits"),
+                [done]() { done(false); });
+}
+
+void AsusdClient::readPowerLimit(const QString &attribute, std::function<void(bool, PowerLimit)> done)
+{
+    // One GetAll instead of three Gets: value and range belong together
+    QDBusMessage msg = QDBusMessage::createMethodCall(
+        SERVICE, QString(ARMOURY_ROOT) + "/" + attribute, INTERFACE_PROPERTIES, "GetAll");
+    msg << QString(INTERFACE_ARMOURY);
+
+    auto *watcher = new QDBusPendingCallWatcher(QDBusConnection::systemBus().asyncCall(msg), this);
+    connect(watcher, &QDBusPendingCallWatcher::finished, this, [attribute, done](QDBusPendingCallWatcher *w) {
+        w->deleteLater();
+        const QDBusPendingReply<QVariantMap> reply = *w;
+        if (reply.isError()) {
+            qWarning() << "AsusdClient: failed to read" << attribute << ":" << reply.error().message();
+            done(false, {});
+            return;
+        }
+        const QVariantMap p = reply.value();
+        PowerLimit limit;
+        limit.value = p.value("CurrentValue", -1).toInt();
+        limit.min = p.value("MinValue", -1).toInt();
+        limit.max = p.value("MaxValue", -1).toInt();
+        done(true, limit);
+    });
+}
+
+void AsusdClient::setPowerLimit(const QString &attribute, int value, Done done)
+{
+    setProperty(QString(ARMOURY_ROOT) + "/" + attribute, INTERFACE_ARMOURY, "CurrentValue",
+                QVariant::fromValue(value), [done]() { done(true); },
+                tr("Failed to set power limit"), [done]() { done(false); });
+}
+
 // --- Fan curves ------------------------------------------------------------
 
 void AsusdClient::callFanCurves(const QString &method, const QVariantList &args,
-                                std::function<void(const QDBusMessage &)> onSuccess,
+                                std::function<void(bool, const QDBusMessage &)> done,
                                 const QString &errorText)
 {
     if (!m_connected) {
         emit errorOccurred(tr("asusd is not running"));
+        done(false, {});
         return;
     }
 
@@ -611,18 +679,16 @@ void AsusdClient::callFanCurves(const QString &method, const QVariantList &args,
 
     auto *watcher = new QDBusPendingCallWatcher(QDBusConnection::systemBus().asyncCall(msg), this);
     connect(watcher, &QDBusPendingCallWatcher::finished, this,
-            [this, method, onSuccess, errorText](QDBusPendingCallWatcher *w) {
+            [this, method, done, errorText](QDBusPendingCallWatcher *w) {
         w->deleteLater();
         const QDBusMessage reply = w->reply();
-        if (reply.type() == QDBusMessage::ErrorMessage) {
+        const bool ok = reply.type() != QDBusMessage::ErrorMessage;
+        if (!ok) {
             qWarning() << "AsusdClient:" << method << "failed:" << reply.errorMessage();
             if (!errorText.isEmpty())
                 emit errorOccurred(QStringLiteral("%1: %2").arg(errorText, reply.errorMessage()));
-            else
-                emit fanCurvesUnavailable();
-            return;
         }
-        if (onSuccess) onSuccess(reply);
+        done(ok, reply);
     });
 }
 
@@ -661,19 +727,19 @@ void writeCurveBytes(QDBusArgument &arg, const QByteArray &values, bool asStruct
 
 }
 
-void AsusdClient::fetchFanCurves(int profile)
+void AsusdClient::readFanCurves(int profile, std::function<void(bool, FanCurveSet)> done)
 {
     callFanCurves("FanCurveData", {QVariant::fromValue(profileToDbus(profile))},
-                  [this, profile](const QDBusMessage &reply) {
-        if (reply.arguments().isEmpty() || !reply.arguments().constFirst().canConvert<QDBusArgument>()) {
-            emit fanCurvesUnavailable();
+                  [this, done](bool ok, const QDBusMessage &reply) {
+        if (!ok || reply.arguments().isEmpty() || !reply.arguments().constFirst().canConvert<QDBusArgument>()) {
+            done(false, {});
             return;
         }
 
         // a(s(yyyyyyyy)(yyyyyyyy)b): fan, pwm[8], temp[8], enabled
         const QDBusArgument arg = reply.arguments().constFirst().value<QDBusArgument>();
         m_fanCurveStructs = arg.currentSignature().contains(QLatin1String("(yyyyyyyy)"));
-        QVariantList curves;
+        FanCurveSet set;
 
         arg.beginArray();
         while (!arg.atEnd()) {
@@ -687,87 +753,86 @@ void AsusdClient::fetchFanCurves(int profile)
             arg >> enabled;
             arg.endStructure();
 
-            int fan = FanCpu;
-            if (fanName.compare("GPU", Qt::CaseInsensitive) == 0) fan = FanGpu;
-            else if (fanName.compare("MID", Qt::CaseInsensitive) == 0) fan = FanMid;
-            m_fanNames[fan] = fanName;
-
-            QVariantList points;
+            FanCurve curve;
             const int count = qMin(pwm.size(), temp.size());
-            for (int i = 0; i < count; ++i) {
-                // Keep the fan value unrounded so pwm -> % -> pwm is lossless
-                points << QVariantMap{
-                    {"temp", static_cast<int>(static_cast<uchar>(temp.at(i)))},
-                    {"fan", static_cast<uchar>(pwm.at(i)) * 100.0 / 255.0}
-                };
-            }
+            for (int i = 0; i < count; ++i)
+                curve << FanPoint{static_cast<uchar>(temp.at(i)), static_cast<uchar>(pwm.at(i))};
 
-            curves << QVariantMap{{"fan", fan}, {"enabled", enabled}, {"points", points}};
+            if (fanName.compare("CPU", Qt::CaseInsensitive) == 0) {
+                m_fanNames[FanCpu] = fanName;
+                set.cpu = curve;
+                set.enabled = set.enabled || enabled;
+            } else if (fanName.compare("GPU", Qt::CaseInsensitive) == 0) {
+                m_fanNames[FanGpu] = fanName;
+                set.gpu = curve;
+                set.enabled = set.enabled || enabled;
+            }
+            // A third (MID) fan keeps the curve it has
         }
         arg.endArray();
 
-        emit fanCurvesReceived(profile, curves);
+        done(!set.cpu.isEmpty() || !set.gpu.isEmpty(), set);
     }, QString());
 }
 
-void AsusdClient::setFanCurve(int profile, int fan, const QVariantList &points, bool enabled)
+void AsusdClient::writeFanCurve(int profile, int fan, const FanCurve &curve, bool enabled, Done done)
 {
-    if (!m_connected) {
-        emit errorOccurred(tr("asusd is not running"));
+    if (curve.isEmpty()) {   // the laptop doesn't have this fan
+        done(true);
         return;
     }
-
-    if (points.size() != 8) {
+    if (curve.size() != 8) {
         emit errorOccurred(tr("A fan curve needs exactly 8 points"));
+        done(false);
         return;
     }
 
-    // asusd rejects curves where temperature or fan speed decreases
     QByteArray pwm, temps;
-    int prevTemp = -1, prevPwm = -1;
-    for (const QVariant &point : points) {
-        const QVariantMap p = point.toMap();
-        const int temp = qBound(0, p.value("temp").toInt(), 255);
-        const int pwmValue = qBound(0, static_cast<int>(qRound(p.value("fan").toDouble() * 2.55)), 255);
-        if (temp < prevTemp || pwmValue < prevPwm) {
-            emit errorOccurred(tr("Fan curve must not decrease"));
-            return;
-        }
-        prevTemp = temp;
-        prevPwm = pwmValue;
-        temps.append(static_cast<char>(temp));
-        pwm.append(static_cast<char>(pwmValue));
+    for (const FanPoint &point : curve) {
+        temps.append(static_cast<char>(point.temp));
+        pwm.append(static_cast<char>(point.pwm));
     }
 
     // CurveData (s(yyyyyyyy)(yyyyyyyy)b): fan, pwm, temp, enabled
-    QDBusArgument curve;
-    curve.beginStructure();
-    curve << m_fanNames[qBound(0, fan, 2)];
-    writeCurveBytes(curve, pwm, m_fanCurveStructs);
-    writeCurveBytes(curve, temps, m_fanCurveStructs);
-    curve << enabled;
-    curve.endStructure();
+    QDBusArgument arg;
+    arg.beginStructure();
+    arg << m_fanNames[fan];
+    writeCurveBytes(arg, pwm, m_fanCurveStructs);
+    writeCurveBytes(arg, temps, m_fanCurveStructs);
+    arg << enabled;
+    arg.endStructure();
 
-    callFanCurves("SetFanCurve", {QVariant::fromValue(profileToDbus(profile)), QVariant::fromValue(curve)},
-                  [this, profile, enabled](const QDBusMessage &) {
-                      // Custom curves always apply to all fans of a profile
-                      setFanCurvesEnabled(profile, enabled);
-                  },
-                  tr("Failed to set fan curve"));
+    callFanCurves("SetFanCurve", {QVariant::fromValue(profileToDbus(profile)), QVariant::fromValue(arg)},
+                  [done](bool ok, const QDBusMessage &) { done(ok); }, tr("Failed to set fan curve"));
 }
 
-void AsusdClient::setFanCurvesEnabled(int profile, bool enabled)
+void AsusdClient::writeFanCurves(int profile, const FanCurveSet &set, Done done)
+{
+    writeFanCurve(profile, FanCpu, set.cpu, set.enabled, [this, profile, set, done](bool ok) {
+        if (!ok) { done(false); return; }
+        writeFanCurve(profile, FanGpu, set.gpu, set.enabled, [this, profile, set, done](bool ok) {
+            if (!ok) { done(false); return; }
+            // Covers a third fan as well: all fans of a profile switch together
+            setFanCurvesEnabled(profile, set.enabled, done);
+        });
+    });
+}
+
+void AsusdClient::setFanCurvesEnabled(int profile, bool enabled, Done done)
 {
     callFanCurves("SetFanCurvesEnabled",
                   {QVariant::fromValue(profileToDbus(profile)), QVariant::fromValue(enabled)},
-                  [this, profile](const QDBusMessage &) { fetchFanCurves(profile); },
+                  [done](bool ok, const QDBusMessage &) { done(ok); },
                   tr("Failed to enable fan curves"));
 }
 
-void AsusdClient::resetFanCurves(int profile)
+void AsusdClient::resetFanCurves(int profile, Done done)
 {
     // Restore the factory curves and hand fan control back to the firmware
     callFanCurves("SetCurvesToDefaults", {QVariant::fromValue(profileToDbus(profile))},
-                  [this, profile](const QDBusMessage &) { setFanCurvesEnabled(profile, false); },
+                  [this, profile, done](bool ok, const QDBusMessage &) {
+                      if (ok) setFanCurvesEnabled(profile, false, done);
+                      else done(false);
+                  },
                   tr("Failed to reset fan curves"));
 }

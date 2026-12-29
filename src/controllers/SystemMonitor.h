@@ -20,6 +20,8 @@ class SystemMonitor : public QObject
     Q_PROPERTY(double dgpuUsage READ dgpuUsage NOTIFY dgpuUsageChanged)
     Q_PROPERTY(int dgpuTemp READ dgpuTemp NOTIFY dgpuTempChanged)
     Q_PROPERTY(QString dgpuState READ dgpuState NOTIFY dgpuStateChanged)
+    // false only if the card is without power (PCI state D3cold)
+    Q_PROPERTY(bool dgpuPowered READ dgpuPowered NOTIFY dgpuPoweredChanged)
     // Processes with a graphics/compute context on the dGPU (from nvidia-smi):
     // [{pid, name, desktop, cuda, memory}]
     Q_PROPERTY(QVariantList dgpuUsers READ dgpuUsers NOTIFY dgpuUsersChanged)
@@ -51,6 +53,7 @@ public:
     int dgpuTemp() const { return m_dgpuTemp; }
     // Runtime PM state of the NVIDIA dGPU: "active", "suspended", ... or "" if none
     QString dgpuState() const { return m_dgpuState; }
+    bool dgpuPowered() const { return m_dgpuPowered; }
     QVariantList dgpuUsers() const { return m_dgpuUsers; }
     QString dgpuUserNames() const { return m_dgpuUserNames; }
     int memoryUsed() const { return m_memoryUsed; }
@@ -65,8 +68,9 @@ public:
 
     Q_INVOKABLE void start();
     Q_INVOKABLE void stop();
-    Q_INVOKABLE void setUpdateInterval(int msec);
-
+    // Active while the window is visible: all sensors, every second. In the
+    // background only the power source is checked, every few seconds.
+    void setActive(bool active);
 
 signals:
     void cpuTempChanged(int temp);
@@ -80,6 +84,7 @@ signals:
     void dgpuUsageChanged(double usage);
     void dgpuTempChanged(int temp);
     void dgpuStateChanged(const QString &state);
+    void dgpuPoweredChanged(bool powered);
     void dgpuUsersChanged();
     void memoryChanged();
     void apuPowerChanged(double power);
@@ -113,6 +118,8 @@ private:
     QProcess *m_nvidiaSmi = nullptr;
     QString m_dgpuPciPath;
     QString m_dgpuState;
+    bool m_dgpuPowered = true;
+    bool m_active = false;
     QVariantList m_dgpuUsers;
     QString m_dgpuUserNames;
     bool m_nvidiaSmiMissing = false;
@@ -154,6 +161,8 @@ private:
     qint64 m_prevIdleTime = 0;
     qint64 m_prevTotalTime = 0;
 
+    static constexpr int INTERVAL_ACTIVE_MS = 1000;
+    static constexpr int INTERVAL_BACKGROUND_MS = 5000;
     static constexpr int MAX_FAN_RPM = 6000; // Approximate max RPM for percentage calculation
     static constexpr double MAX_DISPLAY_POWER = 15.0; // Max display power in watts at 100% brightness
     static constexpr double MIN_DISPLAY_POWER = 2.0;  // Min display power in watts at 0% brightness

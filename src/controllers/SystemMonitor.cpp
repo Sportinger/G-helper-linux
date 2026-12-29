@@ -15,7 +15,7 @@ SystemMonitor::SystemMonitor(QObject *parent)
     : QObject(parent)
     , m_updateTimer(new QTimer(this))
 {
-    m_updateTimer->setInterval(1000); // Update every second
+    m_updateTimer->setInterval(INTERVAL_BACKGROUND_MS);
     connect(m_updateTimer, &QTimer::timeout, this, &SystemMonitor::update);
 
     findHwmonPaths();
@@ -39,9 +39,19 @@ void SystemMonitor::stop()
     m_updateTimer->stop();
 }
 
-void SystemMonitor::setUpdateInterval(int msec)
+void SystemMonitor::setActive(bool active)
 {
-    m_updateTimer->setInterval(qMax(100, msec));
+    if (m_active == active)
+        return;
+    m_active = active;
+    m_updateTimer->setInterval(active ? INTERVAL_ACTIVE_MS : INTERVAL_BACKGROUND_MS);
+    if (active) {
+        // CPU usage since the window was last open means nothing
+        m_prevTotalTime = 0;
+        m_dgpuTick = 0;
+        if (m_updateTimer->isActive())
+            update();
+    }
 }
 
 void SystemMonitor::findHwmonPaths()
@@ -144,6 +154,12 @@ void SystemMonitor::findHwmonPaths()
 
 void SystemMonitor::update()
 {
+    // In the background only the power source matters (automatic modes)
+    if (!m_active) {
+        readBatteryPower();
+        return;
+    }
+
     // Read temperatures
     if (!m_cpuTempPath.isEmpty()) {
         int temp = readTemperature(m_cpuTempPath);
@@ -424,6 +440,15 @@ void SystemMonitor::readDgpuInfo()
     if (m_dgpuState != state) {
         m_dgpuState = state;
         emit dgpuStateChanged(state);
+    }
+
+    // "suspended" only says that the driver let go. Whether the card really
+    // has no power is the PCI state: D3cold = off, D3hot = still supplied.
+    const QString pciState = PowerSupply::readAttribute(m_dgpuPciPath, "power_state");
+    const bool powered = pciState != QLatin1String("D3cold");
+    if (m_dgpuPowered != powered) {
+        m_dgpuPowered = powered;
+        emit dgpuPoweredChanged(powered);
     }
 
     // Only ask nvidia-smi while the dGPU is awake *and* in use. Polling an

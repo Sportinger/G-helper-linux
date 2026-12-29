@@ -64,7 +64,7 @@ Dialog {
 
             Text {
                 Layout.alignment: Qt.AlignHCenter
-                text: qsTr("Version 0.1.0")
+                text: qsTr("Version %1").arg(appVersion)
                 font.pixelSize: Theme.fontSizeMedium
                 color: Theme.textSecondary
             }
@@ -85,14 +85,14 @@ Dialog {
 
             Text {
                 Layout.alignment: Qt.AlignHCenter
-                text: qsTr("Built with Qt 6 and asusctl/supergfxctl")
+                text: qsTr("Built with Qt 6 and asusd (asusctl)")
                 font.pixelSize: Theme.fontSizeSmall
                 color: Theme.textSecondary
             }
 
             Text {
                 Layout.alignment: Qt.AlignHCenter
-                text: "© 2024 G-Helper Linux Contributors"
+                text: "© 2024–2026 G-Helper Linux Contributors"
                 font.pixelSize: Theme.fontSizeSmall
                 color: Theme.textSecondary
             }
@@ -106,7 +106,7 @@ Dialog {
                 text: qsTr("GitHub")
                 flat: true
 
-                onClicked: Qt.openUrlExternally("https://github.com/g-helper-linux/g-helper-linux")
+                onClicked: Qt.openUrlExternally("https://github.com/Sportinger/G-helper-linux")
 
                 contentItem: Text {
                     text: parent.text

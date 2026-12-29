@@ -60,7 +60,6 @@ private:
     static QString backupDir();
     static QString overridePathFor(const QString &desktopId);
     static bool isOurOverride(const QString &path);
-    static QString desktopEntryValue(const QString &path, const QString &key);
 
     SystemMonitor *m_monitor;
     QVariantList m_apps;

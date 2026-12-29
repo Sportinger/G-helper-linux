@@ -1,4 +1,5 @@
 #include "GpuAppManager.h"
+#include "DesktopEntries.h"
 #include "SystemMonitor.h"
 #include <QCoreApplication>
 #include <QDebug>
@@ -51,30 +52,29 @@ QString exePath(int pid)
     return QFileInfo(QStringLiteral("/proc/%1/exe").arg(pid)).symLinkTarget();
 }
 
-int parentPid(int pid)
+// /proc/<pid>/stat is "pid (comm) state ppid ..." - comm may contain spaces,
+// so this returns the part starting at the state
+QString procStat(int pid)
 {
-    // /proc/<pid>/stat: "pid (comm) state ppid ..." - comm may contain spaces
     const QString stat = readProcFile(pid, "stat");
-    return stat.mid(stat.lastIndexOf(')') + 2).section(' ', 1, 1).toInt();
+    return stat.mid(stat.lastIndexOf(')') + 2);
 }
 
-// Resolves the program of a desktop file's Exec line ("env A=1 foo %U" -> /usr/bin/foo)
-QString execProgram(const QString &exec)
+int parentPid(int pid)
 {
-    QStringList args = QProcess::splitCommand(exec);
-    while (!args.isEmpty() && (args.first() == QLatin1String("env") || args.first().contains('=')))
-        args.removeFirst();
-    if (args.isEmpty())
-        return QString();
-    const QString program = args.first().startsWith('/') ? args.first()
-                                                         : QStandardPaths::findExecutable(args.first());
-    return program.isEmpty() ? QString() : QFileInfo(program).canonicalFilePath();
+    return procStat(pid).section(' ', 1, 1).toInt();
+}
+
+QChar processState(int pid)
+{
+    const QString stat = procStat(pid);
+    return stat.isEmpty() ? QChar() : stat.at(0);
 }
 
 bool isAlive(int pid)
 {
     return QFileInfo::exists(QStringLiteral("/proc/%1").arg(pid))
-        && !readProcFile(pid, "stat").section(' ', 2, 2).startsWith('Z');
+        && processState(pid) != 'Z';
 }
 
 }
@@ -112,22 +112,6 @@ bool GpuAppManager::isOurOverride(const QString &path)
     if (!f.open(QIODevice::ReadOnly | QIODevice::Text))
         return false;
     return QString::fromUtf8(f.readAll()).contains(MARKER);
-}
-
-QString GpuAppManager::desktopEntryValue(const QString &path, const QString &key)
-{
-    QFile f(path);
-    if (!f.open(QIODevice::ReadOnly | QIODevice::Text))
-        return QString();
-    bool inMain = false;
-    while (!f.atEnd()) {
-        const QString line = QString::fromUtf8(f.readLine()).trimmed();
-        if (line.startsWith('['))
-            inMain = (line == QLatin1String("[Desktop Entry]"));
-        else if (inMain && line.startsWith(key + "="))
-            return line.mid(key.size() + 1);
-    }
-    return QString();
 }
 
 // --- Process -> launcher ----------------------------------------------------------
@@ -169,6 +153,11 @@ GpuAppManager::ProcessInfo GpuAppManager::processInfo(int pid) const
     else if (!appId.isEmpty())
         info.desktopFile = QStandardPaths::locate(QStandardPaths::ApplicationsLocation, appId + ".desktop");
 
+    // Launched as a web app: the process still is the whole browser, so
+    // closing or pinning it concerns the browser, not that one web app
+    if (DesktopEntries::isWebApp(DesktopEntries::value(info.desktopFile, "Exec")))
+        info.desktopFile.clear();
+
     // Started some other way (e.g. a browser opened through the desktop
     // portal): find the launcher that runs the same program
     if (info.desktopFile.isEmpty())
@@ -181,34 +170,12 @@ QString GpuAppManager::desktopFileForExe(const QString &exe) const
 {
     if (exe.isEmpty())
         return QString();
-    if (m_exeDesktopCache.contains(exe))
-        return m_exeDesktopCache.value(exe);
-
-    // Generic bin directories say nothing about which app a program belongs to
-    static const QStringList genericDirs = {"/usr/bin", "/bin", "/usr/local/bin", "/usr/sbin", "/usr/libexec"};
-    const QString exeDir = QFileInfo(exe).path();
-    QString sameDirMatch;
-
-    const QStringList dirs = QStandardPaths::standardLocations(QStandardPaths::ApplicationsLocation);
-    for (const QString &dir : dirs) {
-        for (const QFileInfo &fi : QDir(dir).entryInfoList(QStringList() << "*.desktop", QDir::Files)) {
-            if (isOurOverride(fi.filePath()))
-                continue;   // match the original launcher, not our copy
-            const QString program = execProgram(desktopEntryValue(fi.filePath(), "Exec"));
-            if (program.isEmpty())
-                continue;
-            if (program == exe) {
-                m_exeDesktopCache.insert(exe, fi.filePath());
-                return fi.filePath();
-            }
-            // e.g. /usr/bin/google-chrome -> /opt/google/chrome/google-chrome
-            // for the process /opt/google/chrome/chrome
-            if (sameDirMatch.isEmpty() && QFileInfo(program).path() == exeDir && !genericDirs.contains(exeDir))
-                sameDirMatch = fi.filePath();
-        }
+    if (!m_exeDesktopCache.contains(exe)) {
+        // Match the original launcher, not our copy
+        m_exeDesktopCache.insert(exe, DesktopEntries::launcherForExe(
+            exe, QStandardPaths::standardLocations(QStandardPaths::ApplicationsLocation), &isOurOverride));
     }
-    m_exeDesktopCache.insert(exe, sameDirMatch);
-    return sameDirMatch;
+    return m_exeDesktopCache.value(exe);
 }
 
 void GpuAppManager::rebuild()
@@ -231,7 +198,7 @@ void GpuAppManager::rebuild()
             order << key;
             QString name = user.value("name").toString();
             if (!info.desktopFile.isEmpty()) {
-                const QString desktopName = desktopEntryValue(info.desktopFile, "Name");
+                const QString desktopName = DesktopEntries::value(info.desktopFile, "Name");
                 if (!desktopName.isEmpty())
                     name = desktopName;
             }
@@ -296,7 +263,7 @@ void GpuAppManager::loadRules()
             continue;
         rules << QVariantMap{
             {"desktopId", fi.completeBaseName()},
-            {"name", desktopEntryValue(fi.filePath(), "Name")},
+            {"name", DesktopEntries::value(fi.filePath(), "Name")},
             {"file", fi.filePath()}
         };
     }
@@ -340,7 +307,7 @@ bool GpuAppManager::setForceIgpu(const QString &desktopFile, bool force)
     const QStringList lines = QString::fromUtf8(in.readAll()).split('\n');
     in.close();
 
-    const bool terminal = desktopEntryValue(source, "Categories").contains(QLatin1String("TerminalEmulator"));
+    const bool terminal = DesktopEntries::value(source, "Categories").contains(QLatin1String("TerminalEmulator"));
     const QString env = terminal ? ENV_GTK : ENV_FULL;
 
     QStringList out;

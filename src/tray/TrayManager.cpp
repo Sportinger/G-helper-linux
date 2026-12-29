@@ -1,27 +1,28 @@
 #include "TrayManager.h"
-#include "PerformanceController.h"
+#include "ModeController.h"
 #include "GpuController.h"
-#include "XEmbedTrayIcon.h"
 #include <QDBusConnection>
 #include <QDBusMessage>
-#include <QDBusPendingCall>
+#include <QDBusReply>
+#include <QDBusVariant>
 #include <QGuiApplication>
 #include <QIcon>
 
-TrayManager::TrayManager(PerformanceController *perfController,
+TrayManager::TrayManager(ModeController *modeController,
                         GpuController *gpuController,
                         QObject *parent)
     : QObject(parent)
-    , m_trayIcon(new QSystemTrayIcon(this))
     , m_menu(new QMenu())
-    , m_perfController(perfController)
+    , m_modeController(modeController)
     , m_gpuController(gpuController)
 {
     createMenu();
-    createTrayIcon();
 
-    connect(m_perfController, &PerformanceController::currentProfileChanged,
-            this, &TrayManager::onPerformanceProfileChanged);
+    m_waitTimer.setInterval(2000);
+    connect(&m_waitTimer, &QTimer::timeout, this, &TrayManager::showIcon);
+
+    connect(m_modeController, &ModeController::currentModeChanged,
+            this, &TrayManager::onModeChanged);
     connect(m_gpuController, &GpuController::currentModeChanged,
             this, &TrayManager::onGpuModeChanged);
     connect(m_gpuController, &GpuController::supportedModesChanged,
@@ -29,103 +30,92 @@ TrayManager::TrayManager(PerformanceController *perfController,
     connect(m_gpuController, &GpuController::availableChanged,
             this, &TrayManager::updateGpuActions);
 
-    updateIcon();
     updateTooltip();
 }
 
 TrayManager::~TrayManager()
 {
-    delete m_xembedIcon;
+    delete m_trayIcon;
     delete m_menu;
 }
 
 bool TrayManager::isVisible() const
 {
-    if (m_xembedIcon)
-        return m_xembedIcon->isVisible();
     // Without a system tray (e.g. GNOME without AppIndicator extension) the
     // icon is never shown, so the window must not hide into it.
-    return m_trayIcon->isVisible() && QSystemTrayIcon::isSystemTrayAvailable();
+    return m_wanted && m_trayIcon && m_trayIcon->isVisible() && isTrayReady();
 }
 
 void TrayManager::setVisible(bool visible)
 {
-    if (isVisible() == visible)
+    if (m_wanted == visible)
         return;
 
-    if (m_xembedIcon) {
-        m_xembedIcon->setVisible(visible);
-        if (visible)
-            m_xembedIcon->dock();   // the tray drops unmapped icons
+    m_wanted = visible;
+    if (visible) {
+        showIcon();
     } else {
-        m_trayIcon->setVisible(visible);
+        m_waitTimer.stop();
+        if (m_trayIcon)
+            m_trayIcon->hide();
+        emit visibleChanged(false);
     }
-    emit visibleChanged(visible);
 }
 
 void TrayManager::showMessage(const QString &title, const QString &message, int icon, int msecs)
 {
-    if (!m_xembedIcon) {
-        QSystemTrayIcon::MessageIcon msgIcon = static_cast<QSystemTrayIcon::MessageIcon>(icon);
-        m_trayIcon->showMessage(title, message, msgIcon, msecs);
-        return;
-    }
-
-    // Legacy tray icons can't show balloons: use desktop notifications
-    QDBusMessage msg = QDBusMessage::createMethodCall(
-        "org.freedesktop.Notifications", "/org/freedesktop/Notifications",
-        "org.freedesktop.Notifications", "Notify");
-    msg << QStringLiteral("G-Helper") << quint32(0) << QStringLiteral("g-helper-linux")
-        << title << message << QStringList() << QVariantMap() << qint32(msecs);
-    QDBusConnection::sessionBus().asyncCall(msg);
+    if (m_trayIcon)
+        m_trayIcon->showMessage(title, message, static_cast<QSystemTrayIcon::MessageIcon>(icon), msecs);
 }
 
-void TrayManager::createTrayIcon()
+bool TrayManager::isTrayReady()
 {
-    const QIcon icon(":/icons/g-helper.svg");
+    QDBusMessage get = QDBusMessage::createMethodCall(
+        "org.kde.StatusNotifierWatcher", "/StatusNotifierWatcher", "org.freedesktop.DBus.Properties", "Get");
+    get << QStringLiteral("org.kde.StatusNotifierWatcher") << QStringLiteral("IsStatusNotifierHostRegistered");
+    const QDBusReply<QDBusVariant> reply = QDBusConnection::sessionBus().call(get, QDBus::Block, 1000);
+    return reply.isValid() && reply.value().variant().toBool();
+}
 
-    // GNOME's AppIndicator extension only activates StatusNotifier icons on
-    // a double click; a legacy (XEmbed) icon gets the clicks directly.
-    if (XEmbedTrayIcon::isAvailable()) {
-        m_xembedIcon = new XEmbedTrayIcon();
-        m_xembedIcon->setIcon(icon);
-        connect(m_xembedIcon, &XEmbedTrayIcon::leftClicked, this, &TrayManager::trayClicked);
-        connect(m_xembedIcon, &XEmbedTrayIcon::middleClicked, this, &TrayManager::showWindowRequested);
-        connect(m_xembedIcon, &XEmbedTrayIcon::contextMenuRequested, this, [this](const QPoint &pos) {
-            m_menu->popup(pos);
-        });
-        m_xembedIcon->show();
-        if (m_xembedIcon->dock())
-            return;
-        delete m_xembedIcon;
-        m_xembedIcon = nullptr;
+// GNOME's tray is an extension that may start after this app at login. The icon
+// must not be created before that: Qt decides only once which kind of tray it
+// uses, and under X11 it would fall back to a legacy (XEmbed) icon. Docking such
+// a window has crashed GNOME Shell, and with it the whole session.
+void TrayManager::showIcon()
+{
+    if (!m_wanted)
+        return;
+    if (!isTrayReady()) {
+        m_waitTimer.start();
+        return;
     }
+    m_waitTimer.stop();
 
-    m_trayIcon->setContextMenu(m_menu);
-    m_trayIcon->setIcon(icon);
-
-    connect(m_trayIcon, &QSystemTrayIcon::activated,
-            this, &TrayManager::onActivated);
-
+    if (!m_trayIcon) {
+        m_trayIcon = new QSystemTrayIcon(QIcon(":/icons/g-helper.svg"));
+        m_trayIcon->setContextMenu(m_menu);
+        connect(m_trayIcon, &QSystemTrayIcon::activated, this, &TrayManager::onActivated);
+        updateTooltip();
+    }
     m_trayIcon->show();
+    emit visibleChanged(isVisible());
 }
 
 void TrayManager::createMenu()
 {
     // Performance submenu
-    m_perfMenu = m_menu->addMenu(tr("Performance"));
+    m_perfMenu = m_menu->addMenu(tr("Mode"));
 
-    m_quietAction = m_perfMenu->addAction(tr("Silent"));
-    m_quietAction->setCheckable(true);
-    connect(m_quietAction, &QAction::triggered, this, &TrayManager::setQuietProfile);
-
-    m_balancedAction = m_perfMenu->addAction(tr("Balanced"));
-    m_balancedAction->setCheckable(true);
-    connect(m_balancedAction, &QAction::triggered, this, &TrayManager::setBalancedProfile);
-
-    m_performanceAction = m_perfMenu->addAction(tr("Turbo"));
-    m_performanceAction->setCheckable(true);
-    connect(m_performanceAction, &QAction::triggered, this, &TrayManager::setPerformanceProfile);
+    for (int mode : {ModeController::Silent, ModeController::Balanced, ModeController::Turbo, ModeController::Custom}) {
+        QAction *action = m_perfMenu->addAction(m_modeController->modeName(mode));
+        action->setCheckable(true);
+        connect(action, &QAction::triggered, this, [this, mode]() {
+            m_modeController->setMode(mode);
+            // QAction::triggered toggles the check mark; restore the real state
+            onModeChanged(m_modeController->currentMode());
+        });
+        m_modeActions << action;
+    }
 
     // GPU submenu
     m_gpuMenu = m_menu->addMenu(tr("GPU Mode"));
@@ -157,42 +147,33 @@ void TrayManager::createMenu()
     connect(m_quitAction, &QAction::triggered, this, &TrayManager::quitRequested);
 
     // Set initial states
-    onPerformanceProfileChanged(m_perfController->currentProfile());
+    onModeChanged(m_modeController->currentMode());
     onGpuModeChanged(m_gpuController->currentMode());
     updateGpuActions();
-}
-
-void TrayManager::updateIcon()
-{
-    // Could change icon based on current profile
-    m_trayIcon->setIcon(QIcon(":/icons/g-helper.svg"));
-    if (m_xembedIcon)
-        m_xembedIcon->setIcon(QIcon(":/icons/g-helper.svg"));
 }
 
 void TrayManager::updateTooltip()
 {
     QString tooltip = QString("G-Helper Linux\n%1 | %2")
-        .arg(m_perfController->currentProfileName())
+        .arg(m_modeController->currentModeName())
         .arg(m_gpuController->currentModeName());
-    m_trayIcon->setToolTip(tooltip);
-    if (m_xembedIcon)
-        m_xembedIcon->setToolTip(tooltip);
+    if (m_trayIcon)
+        m_trayIcon->setToolTip(tooltip);
 }
 
 void TrayManager::onActivated(QSystemTrayIcon::ActivationReason reason)
 {
     if (reason == QSystemTrayIcon::DoubleClick ||
         reason == QSystemTrayIcon::Trigger) {
-        emit showWindowRequested();
+        emit trayClicked();
     }
 }
 
-void TrayManager::onPerformanceProfileChanged(int profile)
+void TrayManager::onModeChanged(int mode)
 {
-    m_quietAction->setChecked(profile == 0);
-    m_balancedAction->setChecked(profile == 1);
-    m_performanceAction->setChecked(profile == 2);
+    for (int i = 0; i < m_modeActions.size(); ++i)
+        m_modeActions[i]->setChecked(i == mode);
+    m_modeActions[ModeController::Custom]->setEnabled(m_modeController->hasCustomMode());
     updateTooltip();
 }
 
@@ -215,24 +196,6 @@ void TrayManager::updateGpuActions()
     m_gpuMenu->setEnabled(available);
     // QAction::triggered toggles the check mark; restore the real state
     onGpuModeChanged(m_gpuController->currentMode());
-}
-
-void TrayManager::setQuietProfile()
-{
-    m_perfController->setProfile(0);
-    onPerformanceProfileChanged(m_perfController->currentProfile());
-}
-
-void TrayManager::setBalancedProfile()
-{
-    m_perfController->setProfile(1);
-    onPerformanceProfileChanged(m_perfController->currentProfile());
-}
-
-void TrayManager::setPerformanceProfile()
-{
-    m_perfController->setProfile(2);
-    onPerformanceProfileChanged(m_perfController->currentProfile());
 }
 
 void TrayManager::setEcoMode()

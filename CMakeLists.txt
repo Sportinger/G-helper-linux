@@ -25,39 +25,39 @@ set(SOURCES
     src/main.cpp
     src/core/Settings.cpp
     src/core/PowerSupply.cpp
+    src/core/DesktopEntries.cpp
+    src/core/SingleInstance.cpp
     src/dbus/DBusWatcher.cpp
     src/dbus/AsusdClient.cpp
     src/dbus/SuperGfxClient.cpp
-    src/controllers/PerformanceController.cpp
+    src/controllers/ModeController.cpp
     src/controllers/GpuController.cpp
     src/controllers/BatteryController.cpp
-    src/controllers/FanController.cpp
     src/controllers/AuraController.cpp
     src/controllers/SystemMonitor.cpp
     src/controllers/SlashController.cpp
     src/controllers/GpuAppManager.cpp
     src/tray/TrayManager.cpp
-    src/tray/XEmbedTrayIcon.cpp
 )
 
 set(HEADERS
     src/core/Settings.h
     src/core/PowerSupply.h
+    src/core/DesktopEntries.h
+    src/core/SingleInstance.h
     src/core/Notifications.h
     src/dbus/DBusTypes.h
     src/dbus/DBusWatcher.h
     src/dbus/AsusdClient.h
     src/dbus/SuperGfxClient.h
-    src/controllers/PerformanceController.h
+    src/controllers/ModeController.h
     src/controllers/GpuController.h
     src/controllers/BatteryController.h
-    src/controllers/FanController.h
     src/controllers/AuraController.h
     src/controllers/SystemMonitor.h
     src/controllers/SlashController.h
     src/controllers/GpuAppManager.h
     src/tray/TrayManager.h
-    src/tray/XEmbedTrayIcon.h
 )
 
 # Resources
@@ -81,20 +81,26 @@ qt_add_qml_module(${PROJECT_NAME}
         qml/Main.qml
         qml/theme/Theme.qml
         qml/components/IconButton.qml
-        qml/dialogs/FanCurveDialog.qml
+        qml/components/BlueSlider.qml
+        qml/components/Card.qml
+        qml/components/DarkCheckBox.qml
+        qml/components/DarkCombo.qml
+        qml/components/DarkSwitch.qml
+        qml/components/FanCurveCanvas.qml
+        qml/components/FlatButton.qml
+        qml/components/ModeTile.qml
+        qml/components/PresetBar.qml
+        qml/components/SectionHeader.qml
+        qml/components/Toast.qml
+        qml/dialogs/TuningWindow.qml
         qml/dialogs/AboutDialog.qml
     SOURCES
         ${SOURCES}
         ${HEADERS}
 )
 
-# xcb for the legacy (XEmbed) tray icon
-find_package(PkgConfig REQUIRED)
-pkg_check_modules(XCB REQUIRED IMPORTED_TARGET xcb)
-
 # Link libraries
 target_link_libraries(${PROJECT_NAME} PRIVATE
-    PkgConfig::XCB
     Qt6::Core
     Qt6::Gui
     Qt6::Qml
@@ -127,3 +133,29 @@ install(FILES desktop/g-helper-linux.desktop
 install(FILES desktop/g-helper-linux.svg
     DESTINATION share/icons/hicolor/scalable/apps
 )
+
+# Tests (never touch the hardware: they use a private bus and a mock of asusd)
+include(CTest)
+if(BUILD_TESTING)
+    find_package(Qt6 REQUIRED COMPONENTS Test)
+    set(MODE_SOURCES
+        src/controllers/ModeController.cpp src/controllers/ModeController.h
+        src/dbus/AsusdClient.cpp src/dbus/AsusdClient.h
+        src/core/PowerSupply.cpp src/core/DesktopEntries.cpp
+    )
+    foreach(test tst_core tst_modes)
+        qt_add_executable(${test} tests/${test}.cpp ${MODE_SOURCES})
+        target_include_directories(${test} PRIVATE src src/core src/dbus src/controllers)
+        target_link_libraries(${test} PRIVATE Qt6::Core Qt6::Gui Qt6::DBus Qt6::Test)
+    endforeach()
+    target_compile_definitions(tst_modes PRIVATE MOCK_ASUSD="${CMAKE_CURRENT_SOURCE_DIR}/tests/mock_asusd.py")
+
+    set(private_bus ${CMAKE_CURRENT_SOURCE_DIR}/tests/private_bus.sh)
+    add_test(NAME core COMMAND tst_core)
+    foreach(part 1 2 3 4)
+        add_test(NAME modes_${part} COMMAND ${private_bus} $<TARGET_FILE:tst_modes>)
+        set_tests_properties(modes_${part} PROPERTIES ENVIRONMENT SHARD=${part}/4 TIMEOUT 120)
+    endforeach()
+    add_test(NAME single_instance COMMAND ${private_bus} ${CMAKE_CURRENT_SOURCE_DIR}/tests/single_instance.sh $<TARGET_FILE:${PROJECT_NAME}>)
+    set_tests_properties(core single_instance PROPERTIES TIMEOUT 120)
+endif()

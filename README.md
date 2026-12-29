@@ -1,63 +1,65 @@
 # G-Helper Linux
 
-A lightweight Qt/QML control tool for ASUS ROG laptops on Linux - inspired by [G-Helper](https://github.com/seerge/g-helper) for Windows.
+A lightweight Qt/QML control tool for ASUS ROG laptops on Linux, inspired by [G-Helper](https://github.com/seerge/g-helper) for Windows.
 
-![Status](https://img.shields.io/badge/Status-In%20Development-yellow)
 ![License](https://img.shields.io/badge/License-GPL--3.0-blue)
 
-## Features (Planned)
+| Main window | Fan presets |
+|---|---|
+| ![Main window](docs/screenshot-main.png) | ![Fan presets](docs/screenshot-fans.png) |
 
-- **Performance Modes**: Silent, Balanced, Turbo, Manual
-- **GPU Control**: Integrated, Hybrid, Dedicated switching via supergfxctl
-- **Fan Curves**: Custom fan curve editor with visual graph
-- **Keyboard RGB**: Aura control for backlight colors and effects
-- **Battery Management**: Charge limit settings for battery longevity
-- **System Tray**: Quick access to all settings
+## Features
 
-## Tech Stack
+- **Modes**: Silent, Balanced, Turbo and Custom. A mode sets fans and power together.
+- **Fan presets**: edit the CPU and GPU curve, save your own presets, or leave the fans to the firmware.
+- **Power presets**: CPU and GPU watt limits, kept separately for charger and battery.
+- Fans and power can be chosen independently. Any combination that isn't one of the modes becomes **Custom**, which remembers your last own combination.
+- **Automatic mode** (optional): another mode on battery than on the charger.
+- **GPU**: Eco, Standard, Ultimate and Optimized. Takes effect after a restart.
+- **dGPU status**: shows whether the NVIDIA GPU really has no power and which apps keep it awake; apps can be pinned to the iGPU.
+- **Keyboard and Slash lighting**, **battery charge limit**, **tray icon**.
 
-- **Frontend**: Qt 6 / QML
-- **Backend**: C++ with D-Bus integration
-- **Dependencies**:
-  - `asusctl` - ASUS laptop control daemon
-  - `supergfxctl` - GPU switching
+Fn+F5 and `asusctl` keep working; the app follows changes made there.
 
 ## Requirements
 
-- Arch Linux (or other distros with asusctl)
-- Qt 6.x
-- asusctl & supergfxctl installed
+- An ASUS ROG laptop with [asusctl](https://gitlab.com/asus-linux/asusctl) (asusd 6.4 or newer)
+- A kernel with the `asus-armoury` driver for GPU modes and power limits
+- Qt 6 (Core, Gui, Qml, Quick, QuickControls2, DBus, Widgets), CMake, Ninja
+- `supergfxctl` is only used as a fallback for GPU modes when `asus-armoury` is missing
+
+Developed and tested on a ROG Zephyrus G14 (GA403WW) with Ubuntu and GNOME.
 
 ## Building
 
 ```bash
-# Install dependencies (Arch)
-sudo pacman -S qt6-base qt6-declarative cmake
+# Arch
+sudo pacman -S qt6-base qt6-declarative cmake ninja
+# Ubuntu
+sudo apt install qt6-base-dev qt6-declarative-dev qml6-module-qtquick-controls qml6-module-qtquick-layouts cmake ninja-build
 
-# Build
-mkdir build && cd build
-cmake ..
-make
-
-# Run
-./g-helper-linux
+cmake -S . -B build -G Ninja
+cmake --build build
+./build/g-helper-linux
 ```
 
-## Screenshots
+## Tests
 
-Reference screenshots from the original G-Helper (Windows):
+```bash
+ctest --test-dir build -j6 --output-on-failure
+```
 
-See `docs/reference-screenshots/` for UI inspiration.
+They run on a private D-Bus against a stand-in for asusd and never change settings of the laptop.
+Needs `python3-dbus` and `python3-gi`.
 
-## Contributing
-
-Contributions welcome! This project aims to bring the G-Helper experience to Linux users.
+`tests/private_bus.sh tests/gnome_sandbox.sh "$PWD/build/g-helper-linux"` additionally runs the app in an invisible GNOME Shell of its own.
+Use it after every change to the tray icon.
 
 ## Credits
 
-- Original [G-Helper](https://github.com/seerge/g-helper) by seerge
-- [asusctl](https://gitlab.com/asus-linux/asusctl) by asus-linux team
+- [G-Helper](https://github.com/seerge/g-helper) by seerge
+- [asusctl](https://gitlab.com/asus-linux/asusctl) by the asus-linux team
 
 ## License
 
-GPL-3.0
+[GPL-3.0](LICENSE)

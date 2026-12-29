@@ -5,10 +5,11 @@
 #include <QSystemTrayIcon>
 #include <QMenu>
 #include <QAction>
+#include <QList>
+#include <QTimer>
 
-class PerformanceController;
+class ModeController;
 class GpuController;
-class XEmbedTrayIcon;
 
 class TrayManager : public QObject
 {
@@ -16,7 +17,7 @@ class TrayManager : public QObject
     Q_PROPERTY(bool visible READ isVisible WRITE setVisible NOTIFY visibleChanged)
 
 public:
-    explicit TrayManager(PerformanceController *perfController,
+    explicit TrayManager(ModeController *modeController,
                         GpuController *gpuController,
                         QObject *parent = nullptr);
     ~TrayManager() override;
@@ -31,7 +32,7 @@ public:
 signals:
     void visibleChanged(bool visible);
     void showWindowRequested();
-    // Single left click on the tray icon: QML shows or hides the window
+    // Tray icon activated (GNOME: double click): QML shows or hides the window
     void trayClicked();
     void quitRequested();
     // GPU switches go through the UI so it can ask for confirmation first
@@ -39,13 +40,8 @@ signals:
 
 private slots:
     void onActivated(QSystemTrayIcon::ActivationReason reason);
-    void onPerformanceProfileChanged(int profile);
+    void onModeChanged(int mode);
     void onGpuModeChanged(int mode);
-
-    // Performance profile actions
-    void setQuietProfile();
-    void setBalancedProfile();
-    void setPerformanceProfile();
 
     // GPU mode actions
     void setEcoMode();
@@ -55,20 +51,19 @@ private slots:
     void updateGpuActions();
 
 private:
-    void createTrayIcon();
+    static bool isTrayReady();
+    void showIcon();
     void createMenu();
-    void updateIcon();
     void updateTooltip();
 
-    QSystemTrayIcon *m_trayIcon;
-    XEmbedTrayIcon *m_xembedIcon = nullptr;   // preferred when a legacy tray exists
+    QSystemTrayIcon *m_trayIcon = nullptr;   // created when the tray is ready
+    QTimer m_waitTimer;
+    bool m_wanted = false;
     QMenu *m_menu;
 
-    // Performance submenu
+    // Mode submenu, indexed by ModeController::Mode
     QMenu *m_perfMenu;
-    QAction *m_quietAction;
-    QAction *m_balancedAction;
-    QAction *m_performanceAction;
+    QList<QAction *> m_modeActions;
 
     // GPU submenu
     QMenu *m_gpuMenu;
@@ -81,7 +76,7 @@ private:
     QAction *m_showAction;
     QAction *m_quitAction;
 
-    PerformanceController *m_perfController;
+    ModeController *m_modeController;
     GpuController *m_gpuController;
 };
 

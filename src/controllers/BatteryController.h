@@ -29,6 +29,9 @@ public:
     double powerDraw() const { return m_powerDraw; }
     bool isAvailable() const { return m_available; }
 
+    // Only read the battery while someone looks at the values
+    void setActive(bool active);
+
     Q_INVOKABLE void setChargeLimit(int limit);
     Q_INVOKABLE void refresh();
 

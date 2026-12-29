@@ -15,8 +15,6 @@ BatteryController::BatteryController(AsusdClient *client, QObject *parent)
             this, &BatteryController::onChargeLimitChanged);
     connect(m_client, &AsusdClient::connectedChanged,
             this, &BatteryController::onClientConnected);
-    connect(m_client, &AsusdClient::errorOccurred,
-            this, &BatteryController::errorOccurred);
 
     m_updateTimer->setInterval(5000); // Update every 5 seconds
     connect(m_updateTimer, &QTimer::timeout, this, &BatteryController::updateBatteryStatus);
@@ -34,6 +32,18 @@ BatteryController::BatteryController(AsusdClient *client, QObject *parent)
 }
 
 BatteryController::~BatteryController() = default;
+
+void BatteryController::setActive(bool active)
+{
+    if (m_batteryPath.isEmpty() || active == m_updateTimer->isActive())
+        return;
+    if (active) {
+        m_updateTimer->start();
+        updateBatteryStatus();
+    } else {
+        m_updateTimer->stop();
+    }
+}
 
 void BatteryController::setChargeLimit(int limit)
 {
