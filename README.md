@@ -48,7 +48,7 @@ cmake --build build
 
 GNOME always shows the menu when you click a tray icon, and on Wayland it doesn't let apps choose where their window
 appears. The small extension in `desktop/gnome-extension` changes both: a left click opens G-Helper in the corner below
-the icon (another click hides it), a right click shows the menu.
+the icon (another click hides it), a right click shows the menu. The editor opens to the left of the main window.
 
 ```bash
 mkdir -p ~/.local/share/gnome-shell/extensions

@@ -39,6 +39,7 @@ start_app() {
 js() {
     gdbus call --session -d org.gnome.Shell -o /org/gnome/Shell -m org.gnome.Shell.Eval "$1" 2>&1
 }
+find_main="global.get_window_actors().map(a => a.meta_window).find(w => w.get_title()?.startsWith('G-Helper'))"
 click() {   # 1 = left, 3 = right button on the tray icon
     js "{
         const {Clutter, GLib} = imports.gi;
@@ -85,6 +86,25 @@ property RegisteredStatusNotifierItems | grep -q StatusNotifierItem || fail "no 
 if [ "$platform" = wayland ]; then
     expect "start hidden" "menu:false window:none"
     click 1; expect "left click opens the window" "menu:false window:12,12,true"
+    # The "Edit" button; the editor belongs to the left: <gap>,<same top>
+    js "{
+        const {Clutter, GLib} = imports.gi;
+        const f = $find_main.get_frame_rect(), now = () => GLib.get_monotonic_time();
+        testPointer.notify_absolute_motion(now(), f.x + 414, f.y + 183);
+        testPointer.notify_button(now(), Clutter.BUTTON_PRIMARY, Clutter.ButtonState.PRESSED);
+        testPointer.notify_button(now(), Clutter.BUTTON_PRIMARY, Clutter.ButtonState.RELEASED);
+    }" >>"$tmp/js.log"
+    sleep 2
+    editor=$(js "(() => {
+        const m = $find_main.get_frame_rect();
+        const e = global.get_window_actors().map(a => a.meta_window).find(w => w.get_title()?.startsWith('Modes'))?.get_frame_rect();
+        return e ? 'editor:' + [m.x - e.x - e.width, e.y - m.y] : 'no editor';
+    })()")
+    case $editor in *"editor:12,0"*) ;; *) cat "$tmp/js.log"; fail "editor on the left: got $editor";; esac
+    js "global.get_window_actors().map(a => a.meta_window).find(w => w.get_title()?.startsWith('Modes')).delete(global.get_current_time())" >/dev/null
+    sleep 1
+    js "$find_main.activate(global.get_current_time())" >/dev/null
+    sleep 0.5
     js "global.get_window_actors().map(a => a.meta_window).find(w => w.get_title()?.startsWith('G-Helper')).move_frame(true, 100, 100)" >/dev/null
     click 1; expect "left click hides it" "menu:false window:none"
     click 1; expect "back in the corner" "menu:false window:12,12,true"

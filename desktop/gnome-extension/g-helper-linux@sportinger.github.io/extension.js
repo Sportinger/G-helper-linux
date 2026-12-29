@@ -11,11 +11,10 @@ const APP_ID = 'g-helper-linux';
 const ICON_ID = 'G-Helper Linux';
 const PADDING = 12;
 
-// Not the editor or dialogs
-function isMainWindow(window) {
-    return window.get_wm_class() === APP_ID && window.get_window_type() === Meta.WindowType.NORMAL &&
-        !window.get_transient_for() && window.get_title()?.startsWith('G-Helper');
-}
+const isOurs = window => window.get_wm_class() === APP_ID &&
+    [Meta.WindowType.NORMAL, Meta.WindowType.DIALOG].includes(window.get_window_type());
+// The other one is the editor
+const isMain = window => window.get_title()?.startsWith('G-Helper');
 
 export default class GHelperExtension extends Extension {
     enable() {
@@ -56,7 +55,7 @@ export default class GHelperExtension extends Extension {
     }
 
     _onMap(window) {
-        if (!window || !isMainWindow(window))
+        if (!window || !isOurs(window))
             return;
         if (!this._windows.has(window)) {
             this._windows.set(window, {
@@ -67,24 +66,46 @@ export default class GHelperExtension extends Extension {
             });
         }
         this._place(window);
+        // An editor that stayed open makes room for the main window
+        if (isMain(window))
+            this._others(window).filter(other => this._isInPlace(other)).forEach(other => this._place(other));
     }
 
-    // The window grows and shrinks with its content. Stays in the corner unless
-    // it was moved away.
+    // The window grows and shrinks with its content
     _onSizeChanged(window) {
+        if (this._isInPlace(window))
+            this._place(window);
+    }
+
+    _others(window) {
+        return [...this._windows.keys()].filter(other => other !== window);
+    }
+
+    // Not moved away by the user
+    _isInPlace(window) {
         const {x, y} = this._windows.get(window);
         const frame = window.get_frame_rect();
-        if (frame.x === x && frame.y === y)
-            this._place(window);
+        return frame.x === x && frame.y === y;
     }
 
     _place(window) {
         if (window.is_maximized?.() || window.is_fullscreen())
             return;
         const area = window.get_work_area_for_monitor(Main.layoutManager.primaryIndex);
-        const frame = window.get_frame_rect();
-        const x = Math.max(area.x, area.x + area.width - frame.width - PADDING);
-        const y = area.y + PADDING;
+        const {width} = window.get_frame_rect();
+        let x = area.x + area.width - width - PADDING;
+        let y = area.y + PADDING;
+
+        const main = isMain(window) ? null : this._others(window).find(isMain);
+        if (main && !main.minimized) {
+            const frame = main.get_frame_rect();
+            const space = main.get_work_area_current_monitor();
+            y = frame.y;
+            x = frame.x - PADDING - width;
+            if (x < space.x)   // no room on the left
+                x = Math.min(frame.x + frame.width + PADDING, space.x + space.width - width);
+        }
+        x = Math.max(area.x, x);
         Object.assign(this._windows.get(window), {x, y});
         window.move_frame(true, x, y);
     }
