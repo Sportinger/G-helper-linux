@@ -36,18 +36,22 @@ class ModeController : public QObject
     Q_PROPERTY(QVariantList fanPresets READ fanPresets NOTIFY presetsChanged)
     Q_PROPERTY(QString fanPreset READ fanPreset NOTIFY stateChanged)
     Q_PROPERTY(bool fansAvailable READ fansAvailable NOTIFY stateChanged)
-    // [{temp, fan}] with fan in percent
+    // The curves in use, [{temp, fan}] with fan in percent
     Q_PROPERTY(QVariantList cpuCurve READ cpuCurve NOTIFY stateChanged)
     Q_PROPERTY(QVariantList gpuCurve READ gpuCurve NOTIFY stateChanged)
     // false: the firmware controls the fans
     Q_PROPERTY(bool fanCurvesEnabled READ fanCurvesEnabled NOTIFY stateChanged)
+    // What the fan controller of the laptop really runs, read from the kernel
+    // by checkHardware(): "active" (the shown curves), "different" or "" (unknown)
+    Q_PROPERTY(QString hardwareState READ hardwareState NOTIFY hardwareStateChanged)
 
     Q_PROPERTY(QVariantList powerPresets READ powerPresets NOTIFY presetsChanged)
     Q_PROPERTY(QString powerPreset READ powerPreset NOTIFY stateChanged)
-    Q_PROPERTY(QString powerProfileName READ powerProfileName NOTIFY stateChanged)
-    // [{attr, name, unit, value, min, max}] for the current power source
-    Q_PROPERTY(QVariantList limits READ limits NOTIFY stateChanged)
-    Q_PROPERTY(bool limitsEnabled READ limitsEnabled NOTIFY stateChanged)
+    // Which presets the three modes stand for: [{name, fan, power}]
+    Q_PROPERTY(QVariantList modes READ modes NOTIFY stateChanged)
+    // Counts up with every change. The editor binds to it, because it asks for
+    // the values of a preset with fanPresetData() and powerPresetData().
+    Q_PROPERTY(int revision READ revision NOTIFY stateChanged)
     Q_PROPERTY(bool onBattery READ onBattery NOTIFY stateChanged)
 
     // Switch the mode when the charger is plugged in or removed
@@ -78,9 +82,8 @@ public:
 
     QVariantList powerPresets() const;
     QString powerPreset() const { return m_sel.powerId; }
-    QString powerProfileName() const { return modeName(power(m_sel.powerId).profile); }
-    QVariantList limits() const;
-    bool limitsEnabled() const { return !power(m_sel.powerId).limits(m_onBattery).isEmpty(); }
+    QVariantList modes() const;
+    int revision() const { return m_revision; }
     bool onBattery() const { return m_onBattery; }
 
     bool autoSwitch() const { return m_autoSwitch; }
@@ -98,22 +101,38 @@ public:
     Q_INVOKABLE void setFanPreset(const QString &id);
     Q_INVOKABLE void setPowerPreset(const QString &id);
 
-    // Editing never changes a preset: the selection becomes "custom"
-    Q_INVOKABLE void editFanCurve(int fan, const QVariantList &points);
-    Q_INVOKABLE void setLimit(const QString &attribute, int value);
-    Q_INVOKABLE void setLimitsEnabled(bool enabled);
+    // --- Editor: changes presets and modes, never the selection ---
 
-    // Saves the current curves/limits. An existing preset of that name is
-    // replaced (for fans also Silent, Balanced and Turbo).
-    Q_INVOKABLE bool saveFanPreset(const QString &name);
-    Q_INVOKABLE bool savePowerPreset(const QString &name);
-    Q_INVOKABLE void deleteFanPreset(const QString &id);
-    Q_INVOKABLE void deletePowerPreset(const QString &id);
+    Q_INVOKABLE void setModeFan(int mode, const QString &fanId);
+    Q_INVOKABLE void setModePower(int mode, const QString &powerId);
+
+    // {cpu, gpu, enabled, inUse}
+    Q_INVOKABLE QVariantMap fanPresetData(const QString &id) const;
+    Q_INVOKABLE void editFanCurve(const QString &id, int fan, const QVariantList &points);
     // Factory curves for Silent, Balanced or Turbo
     Q_INVOKABLE void resetFanPreset(const QString &id);
 
+    // {profile, builtin, inUse, limitsEnabled, limits}. Each limit is
+    // {attr, name, unit, value, min, max}; the list is empty until the ranges
+    // of that power source have been seen once.
+    Q_INVOKABLE QVariantMap powerPresetData(const QString &id, bool battery) const;
+    Q_INVOKABLE void setPowerProfile(const QString &id, int profile);   // own presets only
+    Q_INVOKABLE void setLimit(const QString &id, bool battery, const QString &attribute, int value);
+    Q_INVOKABLE void setLimitsEnabled(const QString &id, bool battery, bool enabled);
+
+    // New preset with the values of another one. Returns its id, "" if refused.
+    Q_INVOKABLE QString createFanPreset(const QString &name, const QString &sourceId);
+    Q_INVOKABLE QString createPowerPreset(const QString &name, const QString &sourceId);
+    // Modes that used it go back to their original preset
+    Q_INVOKABLE void deleteFanPreset(const QString &id);
+    Q_INVOKABLE void deletePowerPreset(const QString &id);
+
     // Re-read the state from asusd (e.g. when the window is opened)
     Q_INVOKABLE void refresh();
+
+    QString hardwareState() const { return m_hardwareState; }
+    Q_INVOKABLE void checkHardware();
+    void setHwmonRoot(const QString &path) { m_hwmonRoot = path; }   // for tests
 
     // Time asusd gets to react to a new power source or profile
     void setSettleTime(int msec) { m_settleMs = msec; }
@@ -126,6 +145,7 @@ public slots:
 signals:
     void stateChanged();
     void presetsChanged();
+    void hardwareStateChanged();
     void busyChanged();
     void currentModeChanged(int mode);
     void autoSwitchChanged();
@@ -157,14 +177,26 @@ private:
     static QVariantList toPoints(const FanCurve &curve);
 
     int modeOf(const Selection &sel) const;
-    Selection modeSelection(int mode) const { return {builtinId(mode), builtinId(mode)}; }
+    Selection modeSelection(int mode) const { return m_modeMap[mode]; }
+    // The selection that belongs to a platform profile set by Fn+F5 or asusctl
+    int modeOfProfile(int profile) const;   // -1: no mode uses this profile
+    Selection selectionOfProfile(int profile) const;
+    QString slotFan(int profile) const;
+    FanPreset *findFan(const QString &id);
+    PowerPreset *findPower(const QString &id);
     PowerPreset power(const QString &id) const;
+    bool compatible(const Selection &sel) const;
+    bool allCompatible() const;
+    void presetEdited();
+    void setModeMap(int mode, const Selection &sel);
+    QString checkedName(const QString &name, const QVariantList &existing);
     // What a fan preset means for the slot of a platform profile
     FanCurveSet curvesFor(const QString &fanId, int profile) const;
     FanCurveSet shownCurves() const;
     bool slotMatches(const QString &fanId, int profile) const;
     bool limitsMatch(const Limits &wanted) const;
-    int clamped(const QString &attribute, int value) const;
+    static int clampedTo(const QMap<QString, PowerLimit> &ranges, const QString &attribute, int value);
+    int clamped(const QString &attribute, int value) const { return clampedTo(m_limits, attribute, value); }
 
     // Talking to asusd: one operation at a time, the newest request wins
     void select(const Selection &sel);
@@ -196,7 +228,9 @@ private:
 
     // Presets and selection (persistent)
     QList<FanPreset> m_fanPresets;       // builtin ones first
-    QList<PowerPreset> m_userPower;
+    QList<PowerPreset> m_powerPresets;   // builtin ones first
+    Selection m_modeMap[3];              // presets of Silent, Balanced and Turbo
+    int m_modeHint = Balanced;           // the chosen one if several modes are equal
     FanPreset m_customFan;
     PowerPreset m_customPower;
     Selection m_sel;
@@ -210,7 +244,8 @@ private:
     bool m_fansAvailable = false;
     bool m_tuningSupported = false;
     bool m_tuningEnabled = false;
-    QMap<QString, PowerLimit> m_limits;
+    QMap<QString, PowerLimit> m_limits;          // for the current power source
+    QMap<QString, PowerLimit> m_ranges[2];       // last seen on AC, on battery (persistent)
     bool m_onBattery = false;
 
     bool m_synced = false;
@@ -219,7 +254,10 @@ private:
     bool m_pendingApply = false;
     bool m_pendingSync = false;
     int m_lastMode = -1;
+    int m_revision = 0;
     QVariantList m_lastPresets;
+    QString m_hardwareState;
+    QString m_hwmonRoot = QStringLiteral("/sys/class/hwmon");
 
     bool m_autoSwitch = false;
     int m_modeOnAc = Balanced;

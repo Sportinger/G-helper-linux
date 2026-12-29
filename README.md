@@ -10,8 +10,8 @@ A lightweight Qt/QML control tool for ASUS ROG laptops on Linux, inspired by [G-
 
 ## Features
 
-- **Modes**: Silent, Balanced, Turbo and Custom. A mode sets fans and power together.
-- **Fan presets**: edit the CPU and GPU curve, save your own presets, or leave the fans to the firmware.
+- **Modes**: Silent, Balanced, Turbo and Custom. A mode sets fans and power together; you choose which presets it uses.
+- **Fan presets**: edit the CPU and GPU curve, add your own presets, or leave the fans to the firmware. The window shows whether the laptop really runs the curve.
 - **Power presets**: CPU and GPU watt limits, kept separately for charger and battery.
 - Fans and power can be chosen independently. Any combination that isn't one of the modes becomes **Custom**, which remembers your last own combination.
 - **Automatic mode** (optional): another mode on battery than on the charger.

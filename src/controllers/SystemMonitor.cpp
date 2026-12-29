@@ -399,7 +399,7 @@ void SystemMonitor::parseNvidiaSmi(const QByteArray &xml)
             if (parent == QLatin1String("utilization") && element == QLatin1String("gpu_util"))
                 usage = text.section(' ', 0, 0).toDouble();
             else if (parent == QLatin1String("temperature") && element == QLatin1String("gpu_temp"))
-                temp = text.section(' ', 0, 0).toInt();
+                temp = qRound(text.section(' ', 0, 0).toDouble());   // "74 C" or "74.25 C"
             else if (parent == QLatin1String("process_info")) {
                 if (element == QLatin1String("pid")) proc["pid"] = text;
                 else if (element == QLatin1String("type")) proc["type"] = text;

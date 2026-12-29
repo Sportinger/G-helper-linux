@@ -1,4 +1,7 @@
 #include "ModeController.h"
+#include "PowerSupply.h"
+#include <QDir>
+#include <QFileInfo>
 #include <QDebug>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -89,6 +92,13 @@ ModeController::ModeController(AsusdClient *client, std::function<bool()> readOn
     m_onBattery = m_readOnBattery();
     m_customFan.id = CUSTOM;
     m_customPower.id = CUSTOM;
+    for (int mode : {Silent, Balanced, Turbo}) {
+        m_modeMap[mode] = {builtinId(mode), builtinId(mode)};
+        PowerPreset p;
+        p.id = builtinId(mode);
+        p.profile = mode;
+        m_powerPresets << p;
+    }
     m_sel = modeSelection(Balanced);
     load();
 
@@ -145,7 +155,7 @@ QString ModeController::modeDescription(int mode) const
         case Balanced: return tr("Balanced fans and power for daily use.");
         case Turbo: return tr("Full power, strong cooling.");
         case Custom: return m_hasLastCustom ? tr("Your last own combination of fans and power.")
-                                            : tr("Change the fans or the power to create your own mode.");
+                                            : tr("Choose other fans or another power preset below to create your own combination.");
         default: return QString();
     }
 }
@@ -154,25 +164,77 @@ QString ModeController::modeDescription(int mode) const
 
 int ModeController::modeOf(const Selection &sel) const
 {
-    const int mode = builtinMode(sel.powerId);
-    if (mode < 0)
-        return Custom;
-    return !m_fansAvailable || sel.fanId == sel.powerId ? mode : int(Custom);
+    for (int mode : {m_modeHint, int(Silent), int(Balanced), int(Turbo)}) {
+        if (sel.powerId == m_modeMap[mode].powerId && (!m_fansAvailable || sel.fanId == m_modeMap[mode].fanId))
+            return mode;
+    }
+    return Custom;
+}
+
+int ModeController::modeOfProfile(int profile) const
+{
+    for (int mode : {profile, int(Silent), int(Balanced), int(Turbo)}) {
+        if (power(m_modeMap[mode].powerId).profile == profile)
+            return mode;
+    }
+    return -1;
+}
+
+ModeController::Selection ModeController::selectionOfProfile(int profile) const
+{
+    const int mode = modeOfProfile(profile);
+    if (mode >= 0)
+        return m_modeMap[mode];
+    const Selection sel{m_sel.fanId, builtinId(profile)};
+    return compatible(sel) ? sel : Selection{builtinId(profile), builtinId(profile)};
+}
+
+QString ModeController::slotFan(int profile) const
+{
+    const int mode = modeOfProfile(profile);
+    return mode >= 0 ? m_modeMap[mode].fanId : builtinId(profile);
+}
+
+ModeController::FanPreset *ModeController::findFan(const QString &id)
+{
+    if (id == CUSTOM)
+        return &m_customFan;
+    for (FanPreset &p : m_fanPresets) {
+        if (p.id == id)
+            return &p;
+    }
+    return nullptr;
+}
+
+ModeController::PowerPreset *ModeController::findPower(const QString &id)
+{
+    if (id == CUSTOM)
+        return &m_customPower;
+    for (PowerPreset &p : m_powerPresets) {
+        if (p.id == id)
+            return &p;
+    }
+    return nullptr;
 }
 
 ModeController::PowerPreset ModeController::power(const QString &id) const
 {
-    if (id == CUSTOM)
-        return m_customPower;
-    for (const PowerPreset &p : m_userPower) {
-        if (p.id == id)
-            return p;
-    }
-    PowerPreset p;
-    p.id = id;
-    p.profile = qMax(0, builtinMode(id));
-    p.name = modeName(p.profile);
-    return p;
+    if (const PowerPreset *p = const_cast<ModeController *>(this)->findPower(id))
+        return *p;
+    return m_powerPresets[Balanced];
+}
+
+// asusd only accepts power limits together with a fan curve
+bool ModeController::compatible(const Selection &sel) const
+{
+    const PowerPreset p = power(sel.powerId);
+    return !m_fansAvailable || (p.ac.isEmpty() && p.battery.isEmpty()) || curvesFor(sel.fanId, p.profile).enabled;
+}
+
+bool ModeController::allCompatible() const
+{
+    return compatible(m_sel) && (!m_hasLastCustom || compatible(m_lastCustom))
+        && compatible(m_modeMap[Silent]) && compatible(m_modeMap[Balanced]) && compatible(m_modeMap[Turbo]);
 }
 
 FanCurveSet ModeController::curvesFor(const QString &fanId, int profile) const
@@ -215,7 +277,8 @@ QVariantList ModeController::fanPresets() const
         list << QVariantMap{{"id", p.id}, {"name", mode >= 0 ? modeName(mode) : p.name}, {"builtin", mode >= 0}};
     }
     list << QVariantMap{{"id", FIRMWARE}, {"name", tr("Automatic")}, {"builtin", true}};
-    if (m_sel.fanId == CUSTOM || !m_customFan.curves.cpu.isEmpty())
+    // Curves set by another program
+    if (m_sel.fanId == CUSTOM || (m_hasLastCustom && m_lastCustom.fanId == CUSTOM))
         list << QVariantMap{{"id", CUSTOM}, {"name", tr("Custom")}, {"builtin", true}};
     return list;
 }
@@ -223,12 +286,20 @@ QVariantList ModeController::fanPresets() const
 QVariantList ModeController::powerPresets() const
 {
     QVariantList list;
-    for (int mode : {Silent, Balanced, Turbo})
-        list << QVariantMap{{"id", builtinId(mode)}, {"name", modeName(mode)}, {"builtin", true}};
-    for (const PowerPreset &p : m_userPower)
-        list << QVariantMap{{"id", p.id}, {"name", p.name}, {"builtin", false}};
-    if (m_sel.powerId == CUSTOM || !m_customPower.ac.isEmpty() || !m_customPower.battery.isEmpty())
+    for (const PowerPreset &p : m_powerPresets) {
+        const int mode = builtinMode(p.id);
+        list << QVariantMap{{"id", p.id}, {"name", mode >= 0 ? modeName(mode) : p.name}, {"builtin", mode >= 0}};
+    }
+    if (m_sel.powerId == CUSTOM || (m_hasLastCustom && m_lastCustom.powerId == CUSTOM))
         list << QVariantMap{{"id", CUSTOM}, {"name", tr("Custom")}, {"builtin", true}};
+    return list;
+}
+
+QVariantList ModeController::modes() const
+{
+    QVariantList list;
+    for (int mode : {Silent, Balanced, Turbo})
+        list << QVariantMap{{"name", modeName(mode)}, {"fan", m_modeMap[mode].fanId}, {"power", m_modeMap[mode].powerId}};
     return list;
 }
 
@@ -258,9 +329,9 @@ FanCurve ModeController::normalizedCurve(const QVariantList &points)
 
 // --- Limits ------------------------------------------------------------------------
 
-int ModeController::clamped(const QString &attribute, int value) const
+int ModeController::clampedTo(const QMap<QString, PowerLimit> &ranges, const QString &attribute, int value)
 {
-    const PowerLimit limit = m_limits.value(attribute);
+    const PowerLimit limit = ranges.value(attribute);
     return limit.adjustable() ? qBound(limit.min, value, limit.max) : value;
 }
 
@@ -278,21 +349,30 @@ bool ModeController::limitsMatch(const Limits &wanted) const
     return true;
 }
 
-QVariantList ModeController::limits() const
+QVariantMap ModeController::powerPresetData(const QString &id, bool battery) const
 {
-    const Limits wanted = power(m_sel.powerId).limits(m_onBattery);
+    const PowerPreset p = power(id);
+    const Limits &own = p.limits(battery);
+    const auto &ranges = m_ranges[battery];
     QVariantList list;
     for (const LimitInfo &info : allLimits()) {
-        const PowerLimit limit = m_limits.value(info.attribute);
-        if (!limit.adjustable())
+        const QString attribute = info.attribute;
+        const PowerLimit range = ranges.value(attribute);
+        if (!range.adjustable())
             continue;
-        const int value = wanted.contains(info.attribute) ? clamped(info.attribute, wanted.value(info.attribute))
-                                                          : limit.value;
-        list << QVariantMap{{"attr", info.attribute}, {"name", tr(info.name)},
-                            {"unit", QString::fromUtf8(info.unit)},
-                            {"value", value}, {"min", limit.min}, {"max", limit.max}};
+        list << QVariantMap{{"attr", attribute}, {"name", tr(info.name)}, {"unit", QString::fromUtf8(info.unit)},
+                            {"value", clampedTo(ranges, attribute, own.value(attribute, range.max))},
+                            {"min", range.min}, {"max", range.max}};
     }
-    return list;
+    return {{"profile", p.profile}, {"builtin", id == CUSTOM || builtinMode(id) >= 0}, {"inUse", id == m_sel.powerId},
+            {"limitsEnabled", !own.isEmpty()}, {"limits", list}};
+}
+
+QVariantMap ModeController::fanPresetData(const QString &id) const
+{
+    const FanCurveSet curves = curvesFor(id, qMax(0, builtinMode(id)));
+    return {{"cpu", toPoints(curves.cpu)}, {"gpu", toPoints(curves.gpu)}, {"enabled", curves.enabled},
+            {"inUse", id == m_sel.fanId}};
 }
 
 // --- User actions --------------------------------------------------------------------
@@ -304,8 +384,7 @@ void ModeController::select(const Selection &sel)
         return;
     }
 
-    const PowerPreset p = power(sel.powerId);
-    if (m_fansAvailable && !(p.ac.isEmpty() && p.battery.isEmpty()) && !curvesFor(sel.fanId, p.profile).enabled) {
+    if (!compatible(sel)) {
         emit errorOccurred(tr("Own power limits need a fan curve. Choose a fan preset other than Automatic first."));
         notify();   // controls in the UI jump back
         return;
@@ -327,6 +406,7 @@ void ModeController::setMode(int mode)
         if (m_hasLastCustom)
             select(m_lastCustom);
     } else if (mode >= Silent && mode <= Turbo) {
+        m_modeHint = mode;
         select(modeSelection(mode));
     }
 }
@@ -341,26 +421,112 @@ void ModeController::setPowerPreset(const QString &id)
     select({m_sel.fanId, id});
 }
 
-void ModeController::editFanCurve(int fan, const QVariantList &points)
+void ModeController::checkHardware()
 {
-    FanCurveSet curves = shownCurves();
-    (fan == AsusdClient::FanGpu ? curves.gpu : curves.cpu) = normalizedCurve(points);
-    curves.enabled = true;
-    m_customFan.curves = curves;
-    select({CUSTOM, m_sel.powerId});
+    QString state;
+    for (const QFileInfo &device : QDir(m_hwmonRoot).entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+        const QString path = device.filePath();
+        if (PowerSupply::readAttribute(path, "name") != QLatin1String("asus_custom_fan_curve"))
+            continue;
+
+        const FanCurveSet shown = shownCurves();
+        bool same = true;
+        int fan = 1;
+        for (const FanCurve &curve : {shown.cpu, shown.gpu}) {
+            const QString pwm = QStringLiteral("pwm%1_").arg(fan++);
+            const bool enabled = PowerSupply::readNumber(path, pwm + "enable", 0) == 1;
+            same = same && enabled == shown.enabled;
+            for (int i = 0; same && enabled && i < curve.size(); ++i) {
+                const QString point = pwm + QStringLiteral("auto_point%1_").arg(i + 1);
+                same = PowerSupply::readNumber(path, point + "temp", -1) == curve[i].temp
+                    && PowerSupply::readNumber(path, point + "pwm", -1) == curve[i].pwm;
+            }
+        }
+        state = same ? QStringLiteral("active") : QStringLiteral("different");
+        break;
+    }
+    if (m_hardwareState != state) {
+        m_hardwareState = state;
+        emit hardwareStateChanged();
+    }
 }
 
-void ModeController::setLimit(const QString &attribute, int value)
+// --- Editor --------------------------------------------------------------------------
+
+// The selection stays the same, but its presets, or those in the slots of the
+// other profiles, may have new values
+void ModeController::presetEdited()
 {
-    PowerPreset p = power(m_sel.powerId);
-    Limits &limits = p.limits(m_onBattery);
+    save();
+    notify();
+    requestApply();
+}
+
+void ModeController::setModeMap(int mode, const Selection &sel)
+{
+    if (mode < Silent || mode > Turbo || m_modeMap[mode] == sel)
+        return;
+    if (!compatible(sel)) {
+        emit errorOccurred(tr("Own power limits need a fan curve. Choose a fan preset other than Automatic first."));
+        notify();
+        return;
+    }
+    const bool active = currentMode() == mode;
+    m_modeMap[mode] = sel;
+    if (active) {
+        m_modeHint = mode;
+        m_sel = sel;
+    }
+    presetEdited();
+}
+
+void ModeController::setModeFan(int mode, const QString &fanId)
+{
+    if (mode >= Silent && mode <= Turbo)
+        setModeMap(mode, {fanId, m_modeMap[mode].powerId});
+}
+
+void ModeController::setModePower(int mode, const QString &powerId)
+{
+    if (mode >= Silent && mode <= Turbo)
+        setModeMap(mode, {m_modeMap[mode].fanId, powerId});
+}
+
+void ModeController::editFanCurve(const QString &id, int fan, const QVariantList &points)
+{
+    FanPreset *preset = findFan(id);
+    if (!preset)
+        return;
+    (fan == AsusdClient::FanGpu ? preset->curves.gpu : preset->curves.cpu) = normalizedCurve(points);
+    preset->curves.enabled = true;
+    presetEdited();
+}
+
+void ModeController::setPowerProfile(const QString &id, int profile)
+{
+    PowerPreset *preset = findPower(id);
+    if (!preset || id == CUSTOM || builtinMode(id) >= 0 || profile < Silent || profile > Turbo)
+        return;
+    preset->profile = profile;
+    presetEdited();
+}
+
+void ModeController::setLimit(const QString &id, bool battery, const QString &attribute, int value)
+{
+    PowerPreset *preset = findPower(id);
+    const auto &ranges = m_ranges[battery];
+    if (!preset || !ranges.value(attribute).adjustable())
+        return;
+
+    const PowerPreset previous = *preset;
+    Limits &limits = preset->limits(battery);
     if (limits.isEmpty()) {
-        for (auto it = m_limits.cbegin(); it != m_limits.cend(); ++it) {
+        for (auto it = ranges.cbegin(); it != ranges.cend(); ++it) {
             if (it.value().adjustable())
-                limits[it.key()] = it.value().value;
+                limits[it.key()] = it.value().max;
         }
     }
-    limits[attribute] = clamped(attribute, value);
+    limits[attribute] = clampedTo(ranges, attribute, value);
 
     // Push the neighbours along so sustained <= boost <= peak
     const int count = std::size(CPU_LIMITS);
@@ -370,146 +536,133 @@ void ModeController::setLimit(const QString &attribute, int value)
         for (int j = i + 1; j < count; ++j) {
             const QString a = CPU_LIMITS[j].attribute;
             if (limits.contains(a))
-                limits[a] = clamped(a, qMax(limits[a], limits[attribute]));
+                limits[a] = clampedTo(ranges, a, qMax(limits[a], limits[attribute]));
         }
         for (int j = 0; j < i; ++j) {
             const QString a = CPU_LIMITS[j].attribute;
             if (limits.contains(a))
-                limits[a] = clamped(a, qMin(limits[a], limits[attribute]));
+                limits[a] = clampedTo(ranges, a, qMin(limits[a], limits[attribute]));
         }
     }
 
-    const PowerPreset previous = m_customPower;
-    p.id = CUSTOM;
-    p.name.clear();
-    m_customPower = p;
-    select({m_sel.fanId, CUSTOM});
-    if (m_sel.powerId != CUSTOM)   // refused
-        m_customPower = previous;
+    if (!allCompatible()) {
+        *preset = previous;
+        emit errorOccurred(tr("A mode uses this preset with Automatic fans. Own power limits need a fan curve."));
+        notify();
+        return;
+    }
+    presetEdited();
 }
 
-void ModeController::setLimitsEnabled(bool enabled)
+void ModeController::setLimitsEnabled(const QString &id, bool battery, bool enabled)
 {
-    if (enabled == limitsEnabled())
+    PowerPreset *preset = findPower(id);
+    if (!preset || enabled != preset->limits(battery).isEmpty())
         return;
     if (enabled) {
-        const QVariantList current = limits();
-        if (!current.isEmpty()) {
-            const QVariantMap first = current.constFirst().toMap();
-            setLimit(first.value("attr").toString(), first.value("value").toInt());
+        // Start with the highest values: nothing gets slower by the switch alone
+        const auto &ranges = m_ranges[battery];
+        for (auto it = ranges.cbegin(); it != ranges.cend(); ++it) {
+            if (it.value().adjustable()) {
+                setLimit(id, battery, it.key(), it.value().max);
+                return;
+            }
         }
+        notify();
         return;
     }
-
-    PowerPreset p = power(m_sel.powerId);
-    p.limits(m_onBattery).clear();
-    if (p.limits(!m_onBattery).isEmpty()) {
-        select({m_sel.fanId, builtinId(p.profile)});
-    } else {
-        p.id = CUSTOM;
-        p.name.clear();
-        m_customPower = p;
-        select({m_sel.fanId, CUSTOM});
-    }
+    preset->limits(battery).clear();
+    presetEdited();
 }
 
-bool ModeController::saveFanPreset(const QString &rawName)
-{
-    const QString name = rawName.simplified().left(24);
-    const FanCurveSet curves = shownCurves();
-    if (name.isEmpty() || !m_synced)
-        return false;
-    if (!curves.enabled) {
-        emit errorOccurred(tr("There is no fan curve to save"));
-        return false;
-    }
-    if (name.compare(tr("Custom"), Qt::CaseInsensitive) == 0 || name.compare(tr("Automatic"), Qt::CaseInsensitive) == 0) {
-        emit errorOccurred(tr("Please choose another name"));
-        return false;
-    }
-
-    QString id;
-    for (FanPreset &p : m_fanPresets) {
-        const int mode = builtinMode(p.id);
-        if (name.compare(mode >= 0 ? modeName(mode) : p.name, Qt::CaseInsensitive) == 0) {
-            p.curves = curves;
-            id = p.id;
-        }
-    }
-    if (id.isEmpty()) {
-        id = newId();
-        m_fanPresets << FanPreset{id, name, curves};
-    }
-    select({id, m_sel.powerId});
-    return true;
-}
-
-bool ModeController::savePowerPreset(const QString &rawName)
+QString ModeController::checkedName(const QString &rawName, const QVariantList &existing)
 {
     const QString name = rawName.simplified().left(24);
     if (name.isEmpty() || !m_synced)
-        return false;
-    for (int mode : {Silent, Balanced, Turbo, Custom}) {
-        if (name.compare(modeName(mode), Qt::CaseInsensitive) == 0) {
-            emit errorOccurred(tr("Please choose another name"));
-            return false;
-        }
+        return QString();
+    QStringList taken{tr("Custom"), tr("Automatic")};
+    for (const QVariant &p : existing)
+        taken << p.toMap().value("name").toString();
+    if (taken.contains(name, Qt::CaseInsensitive)) {
+        emit errorOccurred(tr("There already is a preset with this name"));
+        return QString();
     }
+    return name;
+}
 
-    PowerPreset p = power(m_sel.powerId);
+QString ModeController::createFanPreset(const QString &rawName, const QString &sourceId)
+{
+    const QString name = checkedName(rawName, fanPresets());
+    if (name.isEmpty())
+        return QString();
+    FanPreset p{newId(), name, curvesFor(sourceId, qMax(0, builtinMode(sourceId)))};
+    p.curves.enabled = true;
+    m_fanPresets << p;
+    presetEdited();
+    return p.id;
+}
+
+QString ModeController::createPowerPreset(const QString &rawName, const QString &sourceId)
+{
+    const QString name = checkedName(rawName, powerPresets());
+    if (name.isEmpty())
+        return QString();
+    PowerPreset p = power(sourceId);
+    p.id = newId();
     p.name = name;
-    p.id.clear();
-    for (PowerPreset &existing : m_userPower) {
-        if (name.compare(existing.name, Qt::CaseInsensitive) == 0) {
-            p.id = existing.id;
-            existing = p;
-        }
-    }
-    if (p.id.isEmpty()) {
-        p.id = newId();
-        m_userPower << p;
-    }
-    select({m_sel.fanId, p.id});
-    return true;
+    m_powerPresets << p;
+    presetEdited();
+    return p.id;
 }
 
 void ModeController::deleteFanPreset(const QString &id)
 {
-    if (builtinMode(id) >= 0)
+    const FanPreset *preset = findFan(id);
+    if (!preset || id == CUSTOM || builtinMode(id) >= 0)
         return;
-    for (int i = 0; i < m_fanPresets.size(); ++i) {
-        if (m_fanPresets[i].id != id)
-            continue;
-        // Keep running with the same values, just without the name
-        if (m_sel.fanId == id || m_lastCustom.fanId == id) {
-            m_customFan.curves = m_fanPresets[i].curves;
-            if (m_sel.fanId == id) m_sel.fanId = CUSTOM;
-            if (m_lastCustom.fanId == id) m_lastCustom.fanId = CUSTOM;
-        }
-        m_fanPresets.removeAt(i);
-        save();
-        notify();
-        return;
+
+    const int active = currentMode();
+    for (int mode : {Silent, Balanced, Turbo}) {
+        if (m_modeMap[mode].fanId == id)
+            m_modeMap[mode].fanId = builtinId(mode);
     }
+    if (active != Custom)
+        m_sel = m_modeMap[active];
+    if (m_sel.fanId == id || m_lastCustom.fanId == id) {
+        // Keep running with the same values, just without the name
+        m_customFan.curves = preset->curves;
+        if (m_sel.fanId == id) m_sel.fanId = CUSTOM;
+        if (m_lastCustom.fanId == id) m_lastCustom.fanId = CUSTOM;
+    }
+    m_fanPresets.removeIf([&id](const FanPreset &p) { return p.id == id; });
+    presetEdited();
 }
 
 void ModeController::deletePowerPreset(const QString &id)
 {
-    for (int i = 0; i < m_userPower.size(); ++i) {
-        if (m_userPower[i].id != id)
-            continue;
-        if (m_sel.powerId == id || m_lastCustom.powerId == id) {
-            m_customPower = m_userPower[i];
-            m_customPower.id = CUSTOM;
-            m_customPower.name.clear();
-            if (m_sel.powerId == id) m_sel.powerId = CUSTOM;
-            if (m_lastCustom.powerId == id) m_lastCustom.powerId = CUSTOM;
-        }
-        m_userPower.removeAt(i);
-        save();
-        notify();
+    const PowerPreset *preset = findPower(id);
+    if (!preset || id == CUSTOM || builtinMode(id) >= 0)
         return;
+
+    const int active = currentMode();
+    for (int mode : {Silent, Balanced, Turbo}) {
+        if (m_modeMap[mode].powerId == id) {
+            m_modeMap[mode].powerId = builtinId(mode);
+            if (!compatible(m_modeMap[mode]))
+                m_modeMap[mode].fanId = builtinId(mode);
+        }
     }
+    if (active != Custom)
+        m_sel = m_modeMap[active];
+    if (m_sel.powerId == id || m_lastCustom.powerId == id) {
+        m_customPower = *preset;
+        m_customPower.id = CUSTOM;
+        m_customPower.name.clear();
+        if (m_sel.powerId == id) m_sel.powerId = CUSTOM;
+        if (m_lastCustom.powerId == id) m_lastCustom.powerId = CUSTOM;
+    }
+    m_powerPresets.removeIf([&id](const PowerPreset &p) { return p.id == id; });
+    presetEdited();
 }
 
 void ModeController::resetFanPreset(const QString &id)
@@ -519,6 +672,19 @@ void ModeController::resetFanPreset(const QString &id)
         return;
     if (m_busy) {
         emit errorOccurred(tr("Please try again in a moment"));
+        return;
+    }
+
+    // The factory curve means firmware control, which rules out own limits
+    FanPreset *preset = findFan(id);
+    if (!preset)
+        return;
+    const bool wasEnabled = preset->curves.enabled;
+    preset->curves.enabled = false;
+    const bool allowed = allCompatible();
+    preset->curves.enabled = wasEnabled;
+    if (!allowed) {
+        emit errorOccurred(tr("A mode uses these fans with own power limits. Turn those off first."));
         return;
     }
 
@@ -609,12 +775,14 @@ void ModeController::onPowerSourceSettled()
     readState([this](bool ok) {
         if (ok && !m_pendingApply) {
             const int mode = m_onBattery ? m_modeOnBattery : m_modeOnAc;
-            if (m_autoSwitch && mode != Custom)
+            if (m_autoSwitch && mode != Custom) {
+                m_modeHint = mode;
                 m_sel = modeSelection(mode);
+            }
             else if (m_autoSwitch && m_hasLastCustom)
                 m_sel = m_lastCustom;
             else if (m_hwProfile != power(m_sel.powerId).profile)   // switched by asusd itself
-                m_sel = modeSelection(m_hwProfile);
+                m_sel = selectionOfProfile(m_hwProfile);
             m_pendingApply = true;
             save();
         }
@@ -728,7 +896,10 @@ void ModeController::readTuning(Done done)
             continue;
         steps << [this, attribute](Done d) {
             m_client->readPowerLimit(attribute, [this, attribute, d](bool ok, const PowerLimit &limit) {
-                if (ok) m_limits[attribute] = limit;
+                if (ok) {
+                    m_limits[attribute] = limit;
+                    m_ranges[m_onBattery][attribute] = limit;
+                }
                 else m_limits.remove(attribute);
                 d(true);
             });
@@ -784,7 +955,8 @@ void ModeController::reconcile()
     const bool profileSwitched = m_hwProfile != power(m_sel.powerId).profile;
 
     if (profileSwitched) {
-        m_sel = modeSelection(m_hwProfile);
+        m_modeHint = qMax(0, modeOfProfile(m_hwProfile));
+        m_sel = selectionOfProfile(m_hwProfile);
         if (m_hasSavedSelection) {
             // A complete mode was chosen: also clears leftovers of a custom one
             m_pendingApply = true;
@@ -796,7 +968,7 @@ void ModeController::reconcile()
     if (!m_fansAvailable) {
         m_sel.fanId = builtinId(m_hwProfile);
     } else if (!slotMatches(m_sel.fanId, m_hwProfile)) {
-        QStringList candidates{builtinId(m_hwProfile)};
+        QStringList candidates{slotFan(m_hwProfile), builtinId(m_hwProfile)};
         for (const FanPreset &p : m_fanPresets)
             candidates << p.id;
         candidates << FIRMWARE;
@@ -817,13 +989,10 @@ void ModeController::reconcile()
         if (!m_tuningEnabled && m_firstSync && m_hasSavedSelection) {
             // The power source changed while the app wasn't running
             m_pendingApply = true;
-        } else if (!m_tuningEnabled) {
-            m_sel.powerId = builtinId(m_hwProfile);
         } else {
             QString match;
-            for (const PowerPreset &p : m_userPower) {
-                if (match.isEmpty() && p.profile == m_hwProfile && !p.limits(m_onBattery).isEmpty()
-                    && limitsMatch(p.limits(m_onBattery)))
+            for (const PowerPreset &p : std::as_const(m_powerPresets)) {
+                if (match.isEmpty() && p.profile == m_hwProfile && limitsMatch(p.limits(m_onBattery)))
                     match = p.id;
             }
             if (match.isEmpty()) {
@@ -832,7 +1001,7 @@ void ModeController::reconcile()
                 p.name.clear();
                 p.profile = m_hwProfile;
                 p.limits(m_onBattery).clear();
-                for (auto it = m_limits.cbegin(); it != m_limits.cend(); ++it) {
+                for (auto it = m_limits.cbegin(); m_tuningEnabled && it != m_limits.cend(); ++it) {
                     if (it.value().adjustable())
                         p.limits(m_onBattery)[it.key()] = it.value().value;
                 }
@@ -912,11 +1081,11 @@ void ModeController::startApply()
     // Inactive slots hold the preset of their own mode
     for (int other : {Silent, Balanced, Turbo}) {
         steps << [this, other, profile](Done d) {
-            if (!m_fansAvailable || other == profile || slotMatches(builtinId(other), other)) {
+            if (!m_fansAvailable || other == profile || slotMatches(slotFan(other), other)) {
                 d(true);
                 return;
             }
-            const FanCurveSet curves = curvesFor(builtinId(other), other);
+            const FanCurveSet curves = curvesFor(slotFan(other), other);
             m_client->writeFanCurves(other, curves, [this, other, curves, d](bool ok) {
                 if (ok) m_slots[other] = curves;
                 d(ok);
@@ -947,6 +1116,7 @@ void ModeController::notify()
         m_lastPresets = presets;
         emit presetsChanged();
     }
+    ++m_revision;
     emit stateChanged();
     const int mode = currentMode();
     if (mode != m_lastMode) {
@@ -968,10 +1138,20 @@ void ModeController::save() const
 
     QJsonArray fans, powers;
     for (const FanPreset &p : m_fanPresets) fans << fanJson(p);
-    for (const PowerPreset &p : m_userPower) powers << powerJson(p);
+    for (const PowerPreset &p : m_powerPresets) powers << powerJson(p);
+
+    QJsonArray modes, ranges;
+    for (const Selection &sel : m_modeMap)
+        modes << QJsonObject{{"fan", sel.fanId}, {"power", sel.powerId}};
+    for (const auto &source : m_ranges) {
+        QJsonObject r;
+        for (auto it = source.cbegin(); it != source.cend(); ++it)
+            r[it.key()] = QJsonArray{it.value().min, it.value().max};
+        ranges << r;
+    }
 
     QJsonObject o{
-        {"version", 1},
+        {"version", 2}, {"modes", modes}, {"mode", m_modeHint}, {"ranges", ranges},
         {"fanPresets", fans}, {"powerPresets", powers},
         {"customFan", fanJson(m_customFan)}, {"customPower", powerJson(m_customPower)},
         {"fan", m_sel.fanId}, {"power", m_sel.powerId},
@@ -1011,8 +1191,31 @@ void ModeController::load()
 
     for (const QJsonValue &v : o["fanPresets"].toArray())
         m_fanPresets << fanFrom(v.toObject());
-    for (const QJsonValue &v : o["powerPresets"].toArray())
-        m_userPower << powerFrom(v.toObject());
+    for (const QJsonValue &v : o["powerPresets"].toArray()) {
+        PowerPreset p = powerFrom(v.toObject());
+        const int mode = builtinMode(p.id);
+        if (mode >= 0) {
+            p.profile = mode;
+            m_powerPresets[mode] = p;
+        } else {
+            m_powerPresets << p;
+        }
+    }
+    const QJsonArray modes = o["modes"].toArray();
+    for (int mode : {Silent, Balanced, Turbo}) {
+        const QJsonObject m = modes.at(mode).toObject();
+        const Selection sel{m["fan"].toString(), m["power"].toString()};
+        if ((findFan(sel.fanId) || sel.fanId == FIRMWARE) && findPower(sel.powerId))
+            m_modeMap[mode] = sel;
+    }
+    m_modeHint = qBound(int(Silent), o["mode"].toInt(Balanced), int(Turbo));
+    for (int source : {0, 1}) {
+        const QJsonObject r = o["ranges"].toArray().at(source).toObject();
+        for (auto it = r.begin(); it != r.end(); ++it) {
+            const QJsonArray a = it.value().toArray();
+            m_ranges[source][it.key()] = PowerLimit{a.at(1).toInt(), a.at(0).toInt(), a.at(1).toInt()};
+        }
+    }
     m_customFan = fanFrom(o["customFan"].toObject());
     m_customFan.id = CUSTOM;
     m_customPower = powerFrom(o["customPower"].toObject());

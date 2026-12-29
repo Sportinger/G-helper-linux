@@ -6,8 +6,9 @@ import GHelperLinux
 import "../theme"
 import "../components"
 
-// Fan and power presets. Both are independent; editing one of them turns the
-// mode in the main window into "Custom".
+// Editor for modes, fan presets and power presets. It never switches anything:
+// picking a preset here only selects what is edited. Changes to a preset that is
+// in use apply at once.
 Window {
     id: root
     title: qsTr("Fans + Power")
@@ -18,10 +19,34 @@ Window {
     color: Theme.background
     flags: Qt.Window
 
-    property int page: 0   // 0 = fans, 1 = power
+    property int page: 0          // 0 = modes, 1 = fans, 2 = power
+    property string fanId: "balanced"      // being edited
+    property string powerId: "balanced"
+    property bool battery: false
+
+    // "revision" makes the bindings follow every change
+    readonly property var fanData: { ModeController.revision; return ModeController.fanPresetData(fanId) }
+    readonly property var powerData: { ModeController.revision; return ModeController.powerPresetData(powerId, battery) }
+    // "Automatic" has nothing to edit
+    readonly property var editableFans: ModeController.fanPresets.filter(p => p.id !== "firmware")
+
+    function has(presets, id) { return presets.some(p => p.id === id) }
+    function nameOf(presets, id) {
+        var found = presets.find(p => p.id === id)
+        return found ? found.name : ""
+    }
+    function usedBy(key, id) {
+        var names = ModeController.modes.filter(m => m[key] === id).map(m => m.name)
+        return names.length > 0 ? qsTr("Used by: %1.").arg(names.join(", ")) : qsTr("No mode uses this preset yet.")
+    }
 
     function open(mainX, mainY, wantedPage) {
         page = wantedPage
+        if (!visible) {
+            fanId = has(editableFans, ModeController.fanPreset) ? ModeController.fanPreset : "balanced"
+            powerId = ModeController.powerPreset
+            battery = ModeController.onBattery
+        }
         if (!visible) {
             root.x = Math.max(0, mainX - root.width - 8)
             root.y = mainY
@@ -36,6 +61,14 @@ Window {
         function onError(message) { if (root.visible) toast.show(message, Theme.error) }
     }
 
+    Timer {
+        interval: 1000
+        repeat: true
+        triggeredOnStart: true
+        running: root.visible && root.page === 1 && !ModeController.busy
+        onTriggered: ModeController.checkHardware()
+    }
+
     ColumnLayout {
         anchors.fill: parent
         anchors.margins: 14
@@ -44,23 +77,92 @@ Window {
         RowLayout {
             Layout.fillWidth: true
             spacing: 9
-            ModeTile {
-                Layout.preferredHeight: 38
-                label: qsTr("Fans")
-                selected: root.page === 0
-                onClicked: root.page = 0
+            Repeater {
+                model: [qsTr("Modes"), qsTr("Fans"), qsTr("Power")]
+                delegate: ModeTile {
+                    required property int index
+                    required property string modelData
+                    Layout.preferredHeight: 38
+                    label: modelData
+                    selected: root.page === index
+                    onClicked: root.page = index
+                }
             }
-            ModeTile {
-                Layout.preferredHeight: 38
-                label: qsTr("Power")
-                selected: root.page === 1
-                onClicked: root.page = 1
+        }
+
+        // === Modes: which presets belong together ===
+        ColumnLayout {
+            visible: root.page === 0
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            spacing: 10
+
+            Label {
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                font.pixelSize: 12
+                color: Theme.textSecondary
+                text: qsTr("Choose which fans and which power each mode uses. This doesn't switch the mode.")
             }
+
+            Repeater {
+                model: 3
+                delegate: Card {
+                    id: modeCard
+                    required property int index
+                    readonly property var mode: ModeController.modes[index]
+                    readonly property bool active: ModeController.currentMode === index
+                    readonly property color tone: [Theme.colorEco, Theme.colorStandard, Theme.colorTurbo][index]
+                    border.width: active ? 1 : 0
+                    border.color: tone
+
+                    SectionHeader {
+                        iconSource: ["qrc:/icons/mode-silent.svg", "qrc:/icons/mode-balanced.svg", "qrc:/icons/mode-turbo.svg"][modeCard.index]
+                        title: modeCard.mode.name
+                        info: modeCard.active ? qsTr("in use") : ""
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
+                        Label {
+                            visible: ModeController.fansAvailable
+                            text: qsTr("Fans")
+                            font.pixelSize: 13
+                            color: Theme.textSecondary
+                        }
+                        DarkCombo {
+                            objectName: "modeFan" + modeCard.index
+                            visible: ModeController.fansAvailable
+                            Layout.fillWidth: true
+                            Layout.preferredWidth: 1
+                            model: ModeController.fanPresets
+                            textRole: "name"
+                            selectedIndex: ModeController.fanPresets.findIndex(p => p.id === modeCard.mode.fan)
+                            onActivated: index => ModeController.setModeFan(modeCard.index, ModeController.fanPresets[index].id)
+                        }
+                        Label {
+                            Layout.leftMargin: 4
+                            text: qsTr("Power")
+                            font.pixelSize: 13
+                            color: Theme.textSecondary
+                        }
+                        DarkCombo {
+                            Layout.fillWidth: true
+                            Layout.preferredWidth: 1
+                            model: ModeController.powerPresets
+                            textRole: "name"
+                            selectedIndex: ModeController.powerPresets.findIndex(p => p.id === modeCard.mode.power)
+                            onActivated: index => ModeController.setModePower(modeCard.index, ModeController.powerPresets[index].id)
+                        }
+                    }
+                }
+            }
+            Item { Layout.fillHeight: true }
         }
 
         // === Fans ===
         ColumnLayout {
-            visible: root.page === 0
+            visible: root.page === 1
             Layout.fillWidth: true
             Layout.fillHeight: true
             spacing: 10
@@ -68,13 +170,19 @@ Window {
             PresetBar {
                 Layout.fillWidth: true
                 enabled: ModeController.fansAvailable
-                presets: ModeController.fanPresets
-                current: ModeController.fanPreset
-                canSave: ModeController.fanPreset === "custom"
-                saveHint: qsTr("Use the name Silent, Balanced or Turbo to change the fans of that mode.")
-                onPicked: id => ModeController.setFanPreset(id)
-                onSaveRequested: name => ModeController.saveFanPreset(name)
-                onDeleteRequested: id => ModeController.deleteFanPreset(id)
+                presets: root.editableFans
+                current: root.fanId
+                inUse: ModeController.fanPreset
+                onPicked: id => root.fanId = id
+                onCreateRequested: name => {
+                    var id = ModeController.createFanPreset(name, root.fanId)
+                    if (id !== "")
+                        root.fanId = id
+                }
+                onDeleteRequested: id => {
+                    root.fanId = "balanced"
+                    ModeController.deleteFanPreset(id)
+                }
             }
 
             Label {
@@ -84,9 +192,25 @@ Window {
                 color: ModeController.fansAvailable ? Theme.textSecondary : Theme.warning
                 text: !ModeController.fansAvailable
                       ? qsTr("Fan curves are not available (asusd not running or not supported by this laptop).")
-                      : ModeController.fanCurvesEnabled
-                        ? qsTr("Drag the points to change the curve.")
-                        : qsTr("The laptop controls the fans itself. Dragging a point switches to your own curve.")
+                      : root.usedBy("fan", root.fanId) + " "
+                        + (root.fanData.enabled ? qsTr("Drag the points to change the curve.")
+                                                : qsTr("Factory setting: the laptop controls the fans itself. Dragging a point turns on your own curve."))
+            }
+
+            // Read back from the kernel, not just assumed
+            Label {
+                Layout.fillWidth: true
+                visible: ModeController.fansAvailable
+                wrapMode: Text.WordWrap
+                font.pixelSize: 12
+                font.bold: root.fanData.inUse
+                color: !root.fanData.inUse || ModeController.busy || ModeController.hardwareState === "" ? Theme.textSecondary
+                     : ModeController.hardwareState === "active" ? Theme.colorEco : Theme.warning
+                text: !root.fanData.inUse ? qsTr("Not in use right now. Changes are saved for later.")
+                    : ModeController.busy ? qsTr("Applying…")
+                    : ModeController.hardwareState === "" ? qsTr("In use. Changes apply at once.")
+                    : ModeController.hardwareState !== "active" ? qsTr("⚠ The laptop is running a different curve")
+                    : qsTr("✓ In use and confirmed by the laptop. The fans follow changes gradually.")
             }
 
             Repeater {
@@ -98,7 +222,8 @@ Window {
                     id: fanCard
                     required property var modelData
                     readonly property bool cpu: modelData.fan === 0
-                    readonly property var curve: cpu ? ModeController.cpuCurve : ModeController.gpuCurve
+                    readonly property var curve: cpu ? root.fanData.cpu : root.fanData.gpu
+                    readonly property int temperature: cpu ? SystemMonitor.cpuTemp : SystemMonitor.dgpuTemp
                     visible: curve.length > 0
                     Layout.fillHeight: true
                     Layout.minimumHeight: 150
@@ -107,23 +232,25 @@ Window {
 
                     SectionHeader {
                         title: fanCard.modelData.name
-                        info: qsTr("%1 RPM").arg(fanCard.cpu ? SystemMonitor.cpuFanRpm : SystemMonitor.gpuFanRpm)
+                        info: (fanCard.temperature > 0 ? fanCard.temperature + "° · " : "")
+                              + qsTr("%1 RPM").arg(fanCard.cpu ? SystemMonitor.cpuFanRpm : SystemMonitor.gpuFanRpm)
                     }
                     FanCurveCanvas {
                         Layout.fillWidth: true
                         Layout.fillHeight: true
                         curveData: fanCard.curve
                         curveColor: fanCard.cpu ? Theme.accent : Theme.colorEco
-                        curveActive: ModeController.fanCurvesEnabled
-                        liveTemp: fanCard.cpu ? SystemMonitor.cpuTemp : SystemMonitor.dgpuTemp
-                        onCurveChanged: newCurve => ModeController.editFanCurve(fanCard.modelData.fan, newCurve)
+                        curveActive: root.fanData.enabled
+                        liveTemp: fanCard.temperature
+                        liveNote: fanCard.cpu ? ""
+                                : SystemMonitor.dgpuState === "active" ? qsTr("temperature unknown") : qsTr("dGPU asleep")
+                        onCurveChanged: newCurve => ModeController.editFanCurve(root.fanId, fanCard.modelData.fan, newCurve)
                     }
                 }
             }
 
             FlatButton {
-                readonly property bool builtin: ["silent", "balanced", "turbo"].indexOf(ModeController.fanPreset) >= 0
-                visible: builtin
+                visible: ["silent", "balanced", "turbo"].indexOf(root.fanId) >= 0
                 enabled: !ModeController.busy
                 Layout.preferredWidth: 220
                 text: qsTr("Restore factory curve")
@@ -133,7 +260,7 @@ Window {
 
         // === Power ===
         ColumnLayout {
-            visible: root.page === 1
+            visible: root.page === 2
             Layout.fillWidth: true
             Layout.fillHeight: true
             spacing: 10
@@ -142,45 +269,99 @@ Window {
                 Layout.fillWidth: true
                 enabled: ModeController.available
                 presets: ModeController.powerPresets
-                current: ModeController.powerPreset
-                canSave: ModeController.powerPreset === "custom"
-                onPicked: id => ModeController.setPowerPreset(id)
-                onSaveRequested: name => ModeController.savePowerPreset(name)
-                onDeleteRequested: id => ModeController.deletePowerPreset(id)
+                current: root.powerId
+                inUse: ModeController.powerPreset
+                onPicked: id => root.powerId = id
+                onCreateRequested: name => {
+                    var id = ModeController.createPowerPreset(name, root.powerId)
+                    if (id !== "")
+                        root.powerId = id
+                }
+                onDeleteRequested: id => {
+                    root.powerId = "balanced"
+                    ModeController.deletePowerPreset(id)
+                }
+            }
+
+            Label {
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                font.pixelSize: 12
+                color: Theme.textSecondary
+                text: root.usedBy("power", root.powerId) + " "
+                      + (root.powerData.inUse ? qsTr("In use right now, changes apply at once.")
+                                              : qsTr("Not in use right now. Changes are saved for later."))
             }
 
             Card {
-                visible: ModeController.limits.length > 0
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 8
+                    Label {
+                        Layout.fillWidth: true
+                        text: qsTr("Base profile of the laptop")
+                        font.pixelSize: 13
+                        color: Theme.textPrimary
+                    }
+                    DarkCombo {
+                        Layout.preferredWidth: 150
+                        enabled: !root.powerData.builtin
+                        opacity: enabled ? 1.0 : 0.6
+                        model: [0, 1, 2].map(mode => ModeController.modeName(mode))
+                        selectedIndex: root.powerData.profile
+                        onActivated: index => ModeController.setPowerProfile(root.powerId, index)
+                    }
+                }
+            }
+
+            Card {
                 spacing: 12
 
                 RowLayout {
                     Layout.fillWidth: true
+                    spacing: 9
+                    Repeater {
+                        model: [qsTr("Plugged in"), qsTr("On battery")]
+                        delegate: ModeTile {
+                            required property int index
+                            required property string modelData
+                            Layout.preferredHeight: 32
+                            label: modelData
+                            selected: root.battery === (index === 1)
+                            onClicked: root.battery = index === 1
+                        }
+                    }
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    visible: root.powerData.limits.length > 0
                     SectionHeader {
                         title: qsTr("Own power limits")
-                        info: ModeController.onBattery ? qsTr("on battery") : qsTr("plugged in")
+                        info: root.powerData.limitsEnabled ? qsTr("on") : qsTr("off, the laptop decides")
                     }
                     DarkSwitch {
-                        id: limitsSwitch
-                        checked: ModeController.limitsEnabled
+                        checked: root.powerData.limitsEnabled
                         onToggled: {
-                            ModeController.setLimitsEnabled(checked)
+                            ModeController.setLimitsEnabled(root.powerId, root.battery, checked)
                             // May have been refused
-                            checked = Qt.binding(() => ModeController.limitsEnabled)
+                            checked = Qt.binding(() => root.powerData.limitsEnabled)
                         }
                     }
                 }
 
                 Repeater {
                     // By index: a slider being dragged survives updates
-                    model: ModeController.limits.length
+                    model: root.powerData.limits.length
                     delegate: RowLayout {
                         id: limitRow
                         required property int index
-                        readonly property var limit: ModeController.limits[index]
+                        readonly property var limit: root.powerData.limits[index]
                                                      || { attr: "", name: "", unit: "", value: 0, min: 0, max: 1 }
                         Layout.fillWidth: true
                         spacing: 10
-                        opacity: ModeController.limitsEnabled ? 1.0 : 0.6
+                        enabled: root.powerData.limitsEnabled
+                        opacity: enabled ? 1.0 : 0.4
 
                         Label {
                             Layout.preferredWidth: 150
@@ -195,7 +376,7 @@ Window {
                             stepSize: 1
                             onPressedChanged: {
                                 if (!pressed)
-                                    ModeController.setLimit(limitRow.limit.attr, Math.round(value))
+                                    ModeController.setLimit(root.powerId, root.battery, limitRow.limit.attr, Math.round(value))
                             }
                             Binding on value {
                                 when: !limitSlider.pressed
@@ -205,25 +386,25 @@ Window {
                         Label {
                             Layout.preferredWidth: 48
                             horizontalAlignment: Text.AlignRight
-                            text: Math.round(limitSlider.value) + " " + limitRow.limit.unit
+                            text: limitRow.enabled ? Math.round(limitSlider.value) + " " + limitRow.limit.unit : "–"
                             font.pixelSize: 13
                             font.bold: true
                             color: Theme.textPrimary
                         }
                     }
                 }
-            }
 
-            Label {
-                Layout.fillWidth: true
-                wrapMode: Text.WordWrap
-                font.pixelSize: 12
-                color: Theme.textSecondary
-                text: ModeController.limits.length > 0
-                      ? qsTr("Base profile: %1. The limits apply to the current power source; the other one keeps its own. "
-                             + "They can only lower or restore what the firmware allows, not exceed it.")
-                            .arg(ModeController.powerProfileName)
-                      : qsTr("This laptop has no adjustable power limits.")
+                Label {
+                    Layout.fillWidth: true
+                    visible: root.powerData.limits.length === 0
+                    wrapMode: Text.WordWrap
+                    font.pixelSize: 12
+                    color: Theme.textSecondary
+                    text: root.battery !== ModeController.onBattery
+                          ? (root.battery ? qsTr("Unplug the charger once, so the app can read which limits are possible on battery.")
+                                          : qsTr("Plug in the charger once, so the app can read which limits are possible."))
+                          : qsTr("This laptop has no adjustable power limits.")
+                }
             }
 
             Item { Layout.fillHeight: true }
@@ -233,16 +414,16 @@ Window {
     Dialog {
         id: resetDialog
         anchors.centerIn: parent
+        width: 340
         modal: true
         title: qsTr("Restore factory curve?")
         standardButtons: Dialog.Ok | Dialog.Cancel
-        onAccepted: ModeController.resetFanPreset(ModeController.fanPreset)
+        onAccepted: ModeController.resetFanPreset(root.fanId)
         background: Rectangle { color: Theme.surface; border.color: Theme.border; radius: 6 }
-        Label {
-            width: 300
+        contentItem: Label {
             wrapMode: Text.WordWrap
             color: Theme.textPrimary
-            text: qsTr("Your own curve of this mode is lost. The laptop briefly switches to the mode to read the factory curve.")
+            text: qsTr("The curve of \"%1\" is lost. The laptop briefly switches to that profile to read its factory curve.").arg(root.nameOf(root.editableFans, root.fanId))
         }
     }
 

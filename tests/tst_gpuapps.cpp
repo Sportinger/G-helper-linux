@@ -98,6 +98,17 @@ private slots:
         m_monitor.reset();
     }
 
+    void temperatureWithAndWithoutDecimals()
+    {
+        const QByteArray xml = "<nvidia_smi_log><gpu><utilization><gpu_util>30 %</gpu_util></utilization>"
+                               "<temperature><gpu_temp>%1 C</gpu_temp></temperature></gpu></nvidia_smi_log>";
+        m_monitor->parseNvidiaSmi(QByteArray(xml).replace("%1", "74"));
+        QCOMPARE(m_monitor->dgpuTemp(), 74);
+        m_monitor->parseNvidiaSmi(QByteArray(xml).replace("%1", "71.75"));
+        QCOMPARE(m_monitor->dgpuTemp(), 72);
+        QCOMPARE(m_monitor->dgpuUsage(), 30.0);
+    }
+
     void doesNothingUnlessTurnedOn()
     {
         install(system("viewer"));

@@ -17,11 +17,15 @@ Qt 6 / QML application that talks to `asusd` (asusctl) over the system D-Bus and
 
 - A **fan preset** is a pair of curves (CPU, GPU), or "Automatic" for firmware control.
 - A **power preset** is a base profile (Quiet, Balanced, Performance) plus optional limits, separately for charger and battery.
-- A **mode** is the fan preset and the power preset of the same name. Every other combination is **Custom**.
+- A **mode** (Silent, Balanced, Turbo) points to one fan preset and one power preset. Every other combination is **Custom**.
+- The main window and the tray switch. The editor (`TuningWindow.qml`) changes presets and the presets of the modes in
+  place and never switches; changes only reach the laptop at once if the preset is in use.
 
 asusd stores only one curve per platform profile. The presets therefore live in the settings of the app, and the selected
-one is written into the slot of the active profile. When a profile is left, its slot gets the preset of its own mode back.
-That way Fn+F5, which only switches the profile, always leads to a complete mode.
+one is written into the slot of the active profile. The slots of the other profiles always hold the fans of the mode that
+uses the profile. That way Fn+F5, which only switches the profile, leads to a complete mode.
+
+`ModeController.checkHardware()` reads the curves back from the kernel (`asus_custom_fan_curve` in hwmon).
 
 Limits are stored by asusd per profile and power source. They need an enabled fan curve and are written only while
 `EnablePptGroup` is on.
