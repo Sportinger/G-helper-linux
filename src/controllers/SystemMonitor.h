@@ -71,6 +71,8 @@ public:
     // Active while the window is visible: all sensors, every second. In the
     // background only the power source is checked, every few seconds.
     void setActive(bool active);
+    // Also look for apps on the dGPU while in the background, once a minute
+    void setWatchDgpuUsers(bool watch) { m_watchDgpuUsers = watch; }
 
 signals:
     void cpuTempChanged(int temp);
@@ -99,6 +101,7 @@ private slots:
     void update();
 
 private:
+    friend class TestGpuApps;
     void findHwmonPaths();
     int readTemperature(const QString &path);
     int readFanSpeed(const QString &path);
@@ -125,6 +128,8 @@ private:
     bool m_nvidiaSmiMissing = false;
     qint64 m_nvidiaSmiBackoffUntil = 0;
     int m_dgpuTick = 0;
+    bool m_watchDgpuUsers = false;
+    int m_backgroundTick = 0;
     bool m_available = false;
 
     // Hwmon paths
@@ -163,6 +168,7 @@ private:
 
     static constexpr int INTERVAL_ACTIVE_MS = 1000;
     static constexpr int INTERVAL_BACKGROUND_MS = 5000;
+    static constexpr int DGPU_WATCH_TICKS = 12;   // of the background interval
     static constexpr int MAX_FAN_RPM = 6000; // Approximate max RPM for percentage calculation
     static constexpr double MAX_DISPLAY_POWER = 15.0; // Max display power in watts at 100% brightness
     static constexpr double MIN_DISPLAY_POWER = 2.0;  // Min display power in watts at 0% brightness

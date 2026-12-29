@@ -8,6 +8,8 @@
 #include <QFileInfo>
 #include <QProcess>
 #include <QRegularExpression>
+#include <QSaveFile>
+#include <QSettings>
 #include <QStandardPaths>
 #include <QTimer>
 #include <csignal>
@@ -16,18 +18,49 @@
 namespace {
 
 const QString MARKER = QStringLiteral("X-GHelper-iGPU=true");
+const QString MARKER_AUTO = QStringLiteral("X-GHelper-Auto=true");   // by the on-demand mode
 
 // Environment that keeps an app off the NVIDIA GPU:
 // - GSK_RENDERER=ngl: GTK4 renders with OpenGL instead of Vulkan, whose
 //   device enumeration opens (and wakes) the NVIDIA GPU
 // - VK_LOADER_DRIVERS_DISABLE: hide the NVIDIA Vulkan driver
 // - __EGL_VENDOR_LIBRARY_FILENAMES: only offer Mesa's EGL
-// Terminals only get the GTK fix so programs started from them (games,
-// prime-run, CUDA) can still use the dGPU.
-const QString ENV_GTK = QStringLiteral("env GSK_RENDERER=ngl ");
+// CUDA keeps working. Terminals only get fixes for their own drawing (GTK4 and
+// wgpu), so programs started from them (games, prime-run) can use the dGPU.
+const QString ENV_TERMINAL = QStringLiteral("env GSK_RENDERER=ngl WGPU_POWER_PREF=low ");
 const QString ENV_FULL = QStringLiteral(
     "env GSK_RENDERER=ngl \"VK_LOADER_DRIVERS_DISABLE=*nvidia*\" "
     "__EGL_VENDOR_LIBRARY_FILENAMES=/usr/share/glvnd/egl_vendor.d/50_mesa.json ");
+
+QString readText(const QString &path)
+{
+    QFile f(path);
+    return !path.isEmpty() && f.open(QIODevice::ReadOnly | QIODevice::Text) ? QString::fromUtf8(f.readAll()) : QString();
+}
+
+QString pinnedLauncher(const QString &source, const QString &env, bool automatic)
+{
+    QStringList out;
+    for (const QString &line : source.split('\n')) {
+        if (line.startsWith(QLatin1String("Exec=")))
+            out << "Exec=" + env + line.mid(5);
+        else if (line.startsWith(QLatin1String("DBusActivatable=")))
+            out << "DBusActivatable=false";   // D-Bus activation would ignore Exec
+        else
+            out << line;
+        if (line.trimmed() == QLatin1String("[Desktop Entry]")) {
+            out << MARKER;
+            if (automatic)
+                out << MARKER_AUTO;
+        }
+    }
+    return out.join('\n');
+}
+
+void saveSetting(const QString &key, const QVariant &value)
+{
+    QSettings("g-helper-linux", "g-helper-linux").setValue(key, value);
+}
 
 QString readProcFile(int pid, const char *file)
 {
@@ -84,6 +117,13 @@ GpuAppManager::GpuAppManager(SystemMonitor *monitor, QObject *parent)
     , m_monitor(monitor)
 {
     connect(m_monitor, &SystemMonitor::dgpuUsersChanged, this, &GpuAppManager::rebuild);
+    {
+        QSettings settings("g-helper-linux", "g-helper-linux");
+        m_onDemand = settings.value("DgpuApps/onDemand", false).toBool();
+        m_allowed = settings.value("DgpuApps/allowed").toStringList();
+    }
+    m_monitor->setWatchDgpuUsers(m_onDemand);
+    refreshRules();
     loadRules();
     rebuild();
 }
@@ -108,10 +148,7 @@ QString GpuAppManager::overridePathFor(const QString &desktopId)
 
 bool GpuAppManager::isOurOverride(const QString &path)
 {
-    QFile f(path);
-    if (!f.open(QIODevice::ReadOnly | QIODevice::Text))
-        return false;
-    return QString::fromUtf8(f.readAll()).contains(MARKER);
+    return readText(path).contains(MARKER);
 }
 
 // --- Process -> launcher ----------------------------------------------------------
@@ -121,13 +158,23 @@ GpuAppManager::ProcessInfo GpuAppManager::processInfo(int pid) const
     ProcessInfo info;
 
     // GIO records the launcher it started a process from. The variable is
-    // inherited by children, so only trust it for the launched process itself.
-    QString launchedFile, launchedPid;
-    for (const QString &var : readProcFile(pid, "environ").split(QChar('\0'))) {
-        if (var.startsWith(QLatin1String("GIO_LAUNCHED_DESKTOP_FILE=")))
-            launchedFile = var.section('=', 1);
-        else if (var.startsWith(QLatin1String("GIO_LAUNCHED_DESKTOP_FILE_PID=")))
-            launchedPid = var.section('=', 1);
+    // inherited by children, so only trust it for the launched process itself:
+    // this one or, for the GPU process of a browser, the browser above it.
+    QString launchedFile;
+    const QString exe = exePath(pid);
+    for (int p = pid; p > 1 && launchedFile.isEmpty() && !exe.isEmpty() && exePath(p) == exe; p = parentPid(p)) {
+        QString file, filePid;
+        for (const QString &var : readProcFile(p, "environ").split(QChar('\0'))) {
+            if (var.startsWith(QLatin1String("GIO_LAUNCHED_DESKTOP_FILE=")))
+                file = var.section('=', 1);
+            else if (var.startsWith(QLatin1String("GIO_LAUNCHED_DESKTOP_FILE_PID=")))
+                filePid = var.section('=', 1);
+        }
+        // An override only works for launchers of the app menu, not for files
+        // lying on the desktop
+        const QString id = QFileInfo(file).completeBaseName();
+        if (filePid.toInt() == p && !QStandardPaths::locate(QStandardPaths::ApplicationsLocation, id + ".desktop").isEmpty())
+            launchedFile = file;
     }
 
     // systemd app units: app-<launcher>-<AppID>-<random>.scope,
@@ -148,7 +195,7 @@ GpuAppManager::ProcessInfo GpuAppManager::processInfo(int pid) const
         }
     }
 
-    if (!launchedFile.isEmpty() && launchedPid.toInt() == pid && QFileInfo::exists(launchedFile))
+    if (!launchedFile.isEmpty() && QFileInfo::exists(launchedFile))
         info.desktopFile = launchedFile;
     else if (!appId.isEmpty())
         info.desktopFile = QStandardPaths::locate(QStandardPaths::ApplicationsLocation, appId + ".desktop");
@@ -158,10 +205,12 @@ GpuAppManager::ProcessInfo GpuAppManager::processInfo(int pid) const
     if (DesktopEntries::isWebApp(DesktopEntries::value(info.desktopFile, "Exec")))
         info.desktopFile.clear();
 
+    info.launched = !info.desktopFile.isEmpty();
+
     // Started some other way (e.g. a browser opened through the desktop
     // portal): find the launcher that runs the same program
     if (info.desktopFile.isEmpty())
-        info.desktopFile = desktopFileForExe(QFileInfo(exePath(pid)).canonicalFilePath());
+        info.desktopFile = desktopFileForExe(QFileInfo(exe).canonicalFilePath());
 
     return info;
 }
@@ -210,6 +259,8 @@ void GpuAppManager::rebuild()
                 {"units", QStringList{}},
                 {"kind", desktop ? "desktop" : "graphics"},
                 {"desktopFile", info.desktopFile},
+                {"desktopId", desktopId},
+                {"launched", false},
                 {"forced", !info.desktopFile.isEmpty() && isOurOverride(overridePathFor(desktopId))},
             };
         }
@@ -223,6 +274,8 @@ void GpuAppManager::rebuild()
                 units << info.appUnit;
             app["units"] = units;
         }
+        if (info.launched)
+            app["launched"] = true;
         if (user.value("cuda").toBool())
             app["kind"] = "cuda";
         groups[key] = app;
@@ -234,6 +287,7 @@ void GpuAppManager::rebuild()
         const bool launcher = !app.value("desktopFile").toString().isEmpty();
         app["canForce"] = launcher && app.value("kind") == "graphics";
         app["canRestart"] = app.value("canForce");
+        app["wantsDgpu"] = launcher && wantsDgpu(app.value("desktopFile").toString());
         apps << app;
     }
 
@@ -241,6 +295,92 @@ void GpuAppManager::rebuild()
         m_apps = apps;
         emit appsChanged();
     }
+    pinNewApps();
+}
+
+// --- NVIDIA only on demand -----------------------------------------------------------
+
+bool GpuAppManager::wantsDgpu(const QString &desktopFile)
+{
+    return DesktopEntries::value(desktopFile, "PrefersNonDefaultGPU") == QLatin1String("true")
+        || DesktopEntries::value(desktopFile, "X-KDE-RunOnDiscreteGpu") == QLatin1String("true")
+        || DesktopEntries::value(desktopFile, "Categories").split(';').contains(QLatin1String("Game"));
+}
+
+void GpuAppManager::pinNewApps()
+{
+    if (!m_onDemand)
+        return;
+
+    QStringList pinned;
+    for (const QVariant &a : std::as_const(m_apps)) {
+        const QVariantMap app = a.toMap();
+        // "launched": a test browser started by some script is no reason to
+        // change the launcher of the real browser
+        if (!app.value("canForce").toBool() || !app.value("launched").toBool()
+            || app.value("forced").toBool() || app.value("wantsDgpu").toBool()
+            || m_allowed.contains(app.value("desktopId").toString()))
+            continue;
+        if (writeOverride(app.value("desktopFile").toString(), true))
+            pinned << app.value("name").toString();
+    }
+    if (pinned.isEmpty())
+        return;
+
+    loadRules();
+    rebuild();   // now "forced", so this doesn't recurse any further
+    for (const QString &name : pinned)
+        emit autoPinned(name);
+}
+
+void GpuAppManager::setOnDemand(bool onDemand)
+{
+    if (m_onDemand == onDemand)
+        return;
+    m_onDemand = onDemand;
+    saveSetting("DgpuApps/onDemand", onDemand);
+    m_monitor->setWatchDgpuUsers(onDemand);
+    emit onDemandChanged();
+
+    if (!onDemand) {
+        // Undo what the mode did; rules set by hand stay
+        for (const QVariant &r : std::as_const(m_rules)) {
+            const QVariantMap rule = r.toMap();
+            if (rule.value("automatic").toBool())
+                deleteOverride(rule.value("desktopId").toString());
+        }
+        loadRules();
+    }
+    rebuild();
+}
+
+QVariantList GpuAppManager::allowedApps() const
+{
+    QVariantList apps;
+    for (const QString &id : m_allowed) {
+        const QString file = QStandardPaths::locate(QStandardPaths::ApplicationsLocation, id + ".desktop");
+        const QString name = DesktopEntries::value(file, "Name");
+        apps << QVariantMap{{"desktopId", id}, {"name", name.isEmpty() ? id : name}};
+    }
+    return apps;
+}
+
+void GpuAppManager::setAllowed(const QString &desktopId, bool allowed)
+{
+    if (m_allowed.contains(desktopId) == allowed)
+        return;
+    if (allowed)
+        m_allowed << desktopId;
+    else
+        m_allowed.removeAll(desktopId);
+    saveSetting("DgpuApps/allowed", m_allowed);
+    emit allowedAppsChanged();
+}
+
+void GpuAppManager::removeAllowed(const QString &desktopId)
+{
+    setAllowed(desktopId, false);
+    rebuild();
 }
 
 QVariantMap GpuAppManager::findApp(const QString &key) const
@@ -264,13 +404,129 @@ void GpuAppManager::loadRules()
         rules << QVariantMap{
             {"desktopId", fi.completeBaseName()},
             {"name", DesktopEntries::value(fi.filePath(), "Name")},
-            {"file", fi.filePath()}
+            {"file", fi.filePath()},
+            {"automatic", readText(fi.filePath()).contains(MARKER_AUTO)}
         };
     }
     if (rules != m_rules) {
         m_rules = rules;
         emit rulesChanged();
     }
+}
+
+// An override is a copy. After an update of the app the original may start
+// something else, so bring the copies up to date.
+void GpuAppManager::refreshRules()
+{
+    for (const QFileInfo &fi : QDir(overrideDir()).entryInfoList(QStringList() << "*.desktop", QDir::Files)) {
+        const QString current = readText(fi.filePath());
+        if (!current.contains(MARKER))
+            continue;
+        QString source = backupDir() + "/" + fi.fileName();
+        if (!QFileInfo::exists(source)) {
+            source.clear();
+            for (const QString &file : QStandardPaths::locateAll(QStandardPaths::ApplicationsLocation, fi.fileName())) {
+                if (QFileInfo(file).absolutePath() != fi.absolutePath()) {
+                    source = file;
+                    break;
+                }
+            }
+        }
+        const QString content = readText(source);
+        if (content.isEmpty())
+            continue;
+        const bool full = current.contains(QLatin1String("VK_LOADER_DRIVERS_DISABLE"));
+        const QString updated = pinnedLauncher(content, full ? ENV_FULL : ENV_TERMINAL, current.contains(MARKER_AUTO));
+        if (updated == current)
+            continue;
+        QSaveFile file(fi.filePath());
+        if (file.open(QIODevice::WriteOnly)) {
+            file.write(updated.toUtf8());
+            file.commit();
+        }
+    }
+}
+
+// Does the app run other programs, like the shell in a terminal? They would
+// inherit its environment.
+bool GpuAppManager::hasOtherPrograms(const QVariantMap &app) const
+{
+    const QString exe = exePath(app.value("pids").toList().value(0).toInt());
+    const QStringList units = app.value("units").toStringList();
+    if (exe.isEmpty() || units.isEmpty())
+        return true;
+    for (const QString &unit : units) {
+        for (const QString &pid : readText("/sys/fs/cgroup" + unit + "/cgroup.procs").split('\n', Qt::SkipEmptyParts)) {
+            if (exePath(pid.toInt()) != exe)
+                return true;
+        }
+    }
+    return false;
+}
+
+bool GpuAppManager::writeOverride(const QString &desktopFile, bool automatic)
+{
+    const QString desktopId = QFileInfo(desktopFile).completeBaseName();
+    const QString override = overridePathFor(desktopId);
+    if (isOurOverride(override))
+        return true;
+
+    QString source = desktopFile;
+    const QString backup = backupDir() + "/" + desktopId + ".desktop";
+    if (QFileInfo::exists(override)) {
+        // The user's own launcher lives at the override location: keep a
+        // copy so removing the rule restores it exactly
+        QDir().mkpath(backupDir());
+        QFile::remove(backup);
+        if (!QFile::copy(override, backup)) {
+            emit errorOccurred(tr("Could not back up %1").arg(override));
+            return false;
+        }
+        source = backup;
+    } else {
+        // Left over from a launcher that is gone; must not come back later
+        QFile::remove(backup + ".old");
+        QFile::rename(backup, backup + ".old");
+    }
+
+    const QString content = readText(source);
+    if (content.isEmpty()) {
+        emit errorOccurred(tr("Could not read %1").arg(source));
+        return false;
+    }
+
+    QVariantMap running;
+    for (const QVariant &a : std::as_const(m_apps)) {
+        if (a.toMap().value("desktopFile").toString() == desktopFile)
+            running = a.toMap();
+    }
+    const bool terminal = DesktopEntries::value(source, "Categories").contains(QLatin1String("TerminalEmulator"))
+                          && hasOtherPrograms(running);
+
+    QDir().mkpath(overrideDir());
+    QSaveFile file(override);
+    if (!file.open(QIODevice::WriteOnly)
+        || file.write(pinnedLauncher(content, terminal ? ENV_TERMINAL : ENV_FULL, automatic).toUtf8()) < 0
+        || !file.commit()) {
+        emit errorOccurred(tr("Could not write %1").arg(override));
+        return false;
+    }
+    qDebug() << "GpuAppManager: pinned" << desktopId << "to the iGPU via" << override;
+    return true;
+}
+
+bool GpuAppManager::deleteOverride(const QString &desktopId)
+{
+    const QString override = overridePathFor(desktopId);
+    if (!isOurOverride(override))
+        return false;
+
+    QFile::remove(override);
+    const QString backup = backupDir() + "/" + desktopId + ".desktop";
+    if (QFileInfo::exists(backup))
+        QFile::rename(backup, override);
+    qDebug() << "GpuAppManager: removed iGPU rule for" << desktopId;
+    return true;
 }
 
 bool GpuAppManager::setForceIgpu(const QString &desktopFile, bool force)
@@ -281,57 +537,9 @@ bool GpuAppManager::setForceIgpu(const QString &desktopFile, bool force)
     if (!force)
         return removeRule(desktopId);
 
-    const QString override = overridePathFor(desktopId);
-    if (isOurOverride(override))
-        return true;
-
-    QString source = desktopFile;
-    if (QFileInfo::exists(override)) {
-        // The user's own launcher lives at the override location: keep a
-        // copy so removing the rule restores it exactly
-        QDir().mkpath(backupDir());
-        const QString backup = backupDir() + "/" + desktopId + ".desktop";
-        QFile::remove(backup);
-        if (!QFile::copy(override, backup)) {
-            emit errorOccurred(tr("Could not back up %1").arg(override));
-            return false;
-        }
-        source = backup;
-    }
-
-    QFile in(source);
-    if (!in.open(QIODevice::ReadOnly | QIODevice::Text)) {
-        emit errorOccurred(tr("Could not read %1").arg(source));
+    if (!writeOverride(desktopFile, false))
         return false;
-    }
-    const QStringList lines = QString::fromUtf8(in.readAll()).split('\n');
-    in.close();
-
-    const bool terminal = DesktopEntries::value(source, "Categories").contains(QLatin1String("TerminalEmulator"));
-    const QString env = terminal ? ENV_GTK : ENV_FULL;
-
-    QStringList out;
-    for (const QString &line : lines) {
-        if (line.startsWith(QLatin1String("Exec=")))
-            out << "Exec=" + env + line.mid(5);
-        else if (line.startsWith(QLatin1String("DBusActivatable=")))
-            out << "DBusActivatable=false";   // D-Bus activation would ignore Exec
-        else
-            out << line;
-        if (line.trimmed() == QLatin1String("[Desktop Entry]"))
-            out << MARKER;
-    }
-
-    QDir().mkpath(overrideDir());
-    QFile file(override);
-    if (!file.open(QIODevice::WriteOnly | QIODevice::Text | QIODevice::Truncate)) {
-        emit errorOccurred(tr("Could not write %1").arg(override));
-        return false;
-    }
-    file.write(out.join('\n').toUtf8());
-    file.close();
-
-    qDebug() << "GpuAppManager: pinned" << desktopId << "to the iGPU via" << override;
+    setAllowed(desktopId, false);
     loadRules();
     rebuild();
     return true;
@@ -339,16 +547,10 @@ bool GpuAppManager::setForceIgpu(const QString &desktopFile, bool force)
 
 bool GpuAppManager::removeRule(const QString &desktopId)
 {
-    const QString override = overridePathFor(desktopId);
-    if (!isOurOverride(override))
+    if (!deleteOverride(desktopId))
         return false;
-
-    QFile::remove(override);
-    const QString backup = backupDir() + "/" + desktopId + ".desktop";
-    if (QFileInfo::exists(backup))
-        QFile::rename(backup, override);
-
-    qDebug() << "GpuAppManager: removed iGPU rule for" << desktopId;
+    if (m_onDemand)
+        setAllowed(desktopId, true);   // or it would be pinned again at once
     loadRules();
     rebuild();
     return true;

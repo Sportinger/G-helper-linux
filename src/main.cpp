@@ -104,6 +104,13 @@ int main(int argc, char *argv[])
         trayManager.setVisible(settings.showTrayIcon());
     });
 
+    QObject::connect(&gpuAppManager, &GpuAppManager::autoPinned, &trayManager, [&](const QString &name) {
+        trayManager.showMessage(QObject::tr("NVIDIA only on demand"),
+                                QObject::tr("%1 keeps the NVIDIA GPU awake. It uses the integrated GPU from its next start on. "
+                                            "You can allow it under \"Apps\".").arg(name),
+                                QSystemTrayIcon::Information, 10000);
+    });
+
     // Keep running in the tray when the window is closed/hidden
     // (Main.qml quits explicitly when there is no tray icon)
     app.setQuitOnLastWindowClosed(false);
