@@ -193,9 +193,8 @@ ApplicationWindow {
                                 tileEnabled: ModeController.available
                                 tooltip: ModeController.modeDescription(index)
                                 onClicked: {
-                                    // No own combination yet: go and make one
                                     if (index === 3 && !ModeController.hasCustomMode)
-                                        openTuning(0)
+                                        errorToast.show(ModeController.modeDescription(3), Theme.accentDark)
                                     else
                                         ModeController.setMode(index)
                                 }

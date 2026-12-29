@@ -12,6 +12,8 @@ Canvas {
     property string label: ""
     property int liveTemp: 0      // current temperature, drawn as a marker
     onLiveTempChanged: requestPaint()
+    property string liveNote: ""   // shown instead if there is no temperature
+    onLiveNoteChanged: requestPaint()
 
     // Local copy that is edited while dragging
     property var internalCurve: []
@@ -179,6 +181,12 @@ Canvas {
             ctx.fillStyle = Theme.textSecondary
             ctx.textAlign = "center"
             ctx.fillText((minTemp + j * 10) + "°", x, height - padding + 12)
+        }
+
+        if (liveTemp <= 0 && liveNote !== "") {
+            ctx.fillStyle = Theme.textSecondary
+            ctx.textAlign = "right"
+            ctx.fillText(liveNote, padding + w, padding - 6)
         }
 
         // Where the laptop is right now

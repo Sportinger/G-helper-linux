@@ -177,7 +177,10 @@ int main(int argc, char *argv[])
 
     // Read sensors only while someone is looking
     auto updateActivity = [&]() {
-        const bool visible = window && window->isVisible() && window->visibility() != QWindow::Minimized;
+        // The preset window can stay open without the main window
+        bool visible = false;
+        for (QWindow *w : QGuiApplication::topLevelWindows())
+            visible = visible || (qobject_cast<QQuickWindow *>(w) && w->isVisible() && w->visibility() != QWindow::Minimized);
         systemMonitor.setActive(visible);
         batteryController.setActive(visible);
         if (visible) {
@@ -187,6 +190,7 @@ int main(int argc, char *argv[])
     };
     if (window)
         QObject::connect(window, &QWindow::visibilityChanged, &systemMonitor, updateActivity);
+    QObject::connect(&app, &QGuiApplication::focusWindowChanged, &systemMonitor, updateActivity);
     updateActivity();
     systemMonitor.start();
 
@@ -212,7 +216,7 @@ int main(int argc, char *argv[])
         const QString openName = qEnvironmentVariable("GHELPER_OPEN");
         if (!openName.isEmpty()) {
             QTimer::singleShot(2000, &app, [rootObject, openName]() {
-                // "tuning0"/"tuning1": the fans/power page of the preset window
+                // "tuning0" to "tuning2": modes, fans, power in the editor
                 if (openName.startsWith(QLatin1String("tuning")))
                     QMetaObject::invokeMethod(rootObject, "openTuning", Q_ARG(QVariant, openName.right(1).toInt()));
                 else if (QObject *popup = rootObject->findChild<QObject *>(openName))

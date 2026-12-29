@@ -3,16 +3,15 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import "../theme"
 
-// Presets as chips; the selected own preset can be deleted, and the current
-// values can be saved under a name
+// Presets as chips to pick the one to edit. A dot marks the one in use. Own
+// presets can be deleted, new ones start with the values of the picked one.
 Flow {
     id: bar
     property var presets: []
-    property string current: ""
-    property bool canSave: false
-    property string saveHint: ""
+    property string current: ""   // being edited
+    property string inUse: ""
     signal picked(string id)
-    signal saveRequested(string name)
+    signal createRequested(string name)
     signal deleteRequested(string id)
 
     spacing: 6
@@ -21,7 +20,7 @@ Flow {
         return id === "silent" ? Theme.colorEco
              : id === "balanced" ? Theme.colorStandard
              : id === "turbo" ? Theme.colorTurbo
-             : id === "firmware" ? Theme.textSecondary : Theme.colorCustom
+             : Theme.colorCustom
     }
 
     Repeater {
@@ -53,6 +52,12 @@ Flow {
                 id: row
                 anchors.centerIn: parent
                 spacing: 8
+                Rectangle {
+                    visible: chip.preset.id === bar.inUse
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 8; height: 8; radius: 4
+                    color: chip.tone
+                }
                 Label {
                     text: chip.preset.name
                     font.pixelSize: 13
@@ -73,18 +78,17 @@ Flow {
                         onClicked: bar.deleteRequested(chip.preset.id)
                     }
                     ToolTip.visible: removeMouse.containsMouse
-                    ToolTip.text: qsTr("Delete this preset (the values stay active)")
+                    ToolTip.text: qsTr("Delete this preset")
                 }
             }
         }
     }
 
     FlatButton {
-        visible: bar.canSave
         implicitWidth: 92
         implicitHeight: 32
         radius: 16
-        text: qsTr("Save as…")
+        text: qsTr("+ New…")
         onClicked: savePopup.open()
 
         Popup {
@@ -98,7 +102,7 @@ Flow {
             function accept() {
                 if (nameField.text.trim() === "")
                     return
-                bar.saveRequested(nameField.text)
+                bar.createRequested(nameField.text)
                 savePopup.close()
             }
 
@@ -129,13 +133,13 @@ Flow {
                     }
                     FlatButton {
                         Layout.preferredWidth: 60
-                        text: qsTr("Save")
+                        text: qsTr("Create")
                         onClicked: savePopup.accept()
                     }
                 }
                 Label {
                     Layout.fillWidth: true
-                    text: bar.saveHint
+                    text: qsTr("The new preset starts with the values of the selected one.")
                     wrapMode: Text.WordWrap
                     font.pixelSize: 11
                     color: Theme.textSecondary

@@ -24,7 +24,8 @@ Benötigt asusd (asusctl ≥ 6.4) auf dem System; Quellcode liegt in `~/src/asus
 
 ## Modi und Presets
 
-`ModeController` verwaltet Lüfter-Presets, Power-Presets und Modi (= beides zusammen). asusd kennt nur eine Kurve pro
+`ModeController` verwaltet Lüfter-Presets, Power-Presets und Modi (= Zuordnung je eines Lüfter- und Power-Presets).
+Umgeschaltet wird nur im Hauptfenster und Tray. Das Edit-Fenster stellt nur ein: Auswählen dort aktiviert nichts. asusd kennt nur eine Kurve pro
 Profil, deshalb liegen die Presets in den App-Einstellungen; das gewählte wird in den Platz des aktiven Profils geschrieben.
 Die Plätze der anderen Profile müssen immer das Preset ihres eigenen Modus enthalten, sonst schaltet Fn+F5 falsch.
 
@@ -36,7 +37,7 @@ GHELPER_SCREENSHOT=/pfad/shot.png QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=sof
 
 Rendert das Hauptfenster nach 3 s in eine PNG-Datei und beendet sich.
 Mit `GHELPER_OPEN=<objectName>` (z. B. `dgpuAppsDialog`, `settingsPopup`) wird vorher ein Dialog geöffnet, mit
-`tuning0`/`tuning1` das Preset-Fenster (Fans/Power).
+`tuning0` bis `tuning2` das Edit-Fenster (Modes/Fans/Power).
 Dafür `XDG_CONFIG_HOME` auf einen leeren Ordner setzen, sonst wird der Autostart auf diesen Build umgeschrieben.
 
 ## Git Workflow
